@@ -10,6 +10,7 @@ from googletrans import Translator
 import json
 import logging
 import re
+import requests, time
 import google.generativeai as genai
 import requests   # <-- added for Govt APIs
 
@@ -137,54 +138,107 @@ def get_nearby_hospitals_mock(city="Delhi"):
         return "\n".join(hospitals[city_title])
     return "\n".join(hospitals.get(city_key, ["No hospitals found"]))
 
+_outbreak_cache = {"data": None, "ts": 0}
+
+def get_outbreak_alerts(country="India"):
+    """
+    Fetch latest outbreak alerts (COVID from Rootnet as demo).
+    Uses simple cache to avoid API overload.
+    """
+    global _outbreak_cache
+    now = time.time()
+    # cache for 30 min
+    if _outbreak_cache["data"] and now - _outbreak_cache["ts"] < 1800:
+        return _outbreak_cache["data"]
+
+    try:
+        url = "https://api.rootnet.in/covid19-in/stats/latest"
+        res = requests.get(url, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
+            summary = data["data"]["summary"]
+            msg = (
+                f"🦠 COVID-19 India Update:\n"
+                f"- Confirmed: {summary['total']}\n"
+                f"- Recovered: {summary['discharged']}\n"
+                f"- Deaths: {summary['deaths']}\n"
+                f"(source: Rootnet API)"
+            )
+            _outbreak_cache = {"data": msg, "ts": now}
+            return msg
+        else:
+            return f"⚠️ Outbreak API error {res.status_code}. Try again later."
+    except Exception as e:
+        return f"⚠️ Outbreak API unavailable. Using demo data.\n🦠 COVID-19 Update: Confirmed 5000, Recovered 4500, Deaths 200"
+    
+
 # Healthcare knowledge base for context
 HEALTHCARE_CONTEXT = """
-You are a helpful healthcare assistant chatbot providing information about:
+You are a helpful, empathetic healthcare assistant chatbot providing safe and general information. 
+Your role is to educate, guide, and support — not to diagnose or prescribe. 
 
-🏥 HEALTHCARE TOPICS:
-- Vaccination schedules for children and adults
-- Common diseases, symptoms, and general care advice
+🏥 HEALTHCARE TOPICS YOU HANDLE:
+- Vaccination schedules for children, adolescents, adults, pregnant women, and senior citizens
+- Common diseases, symptoms, and basic care advice
 - When to seek immediate medical attention
-- Preventive healthcare measures
+- Preventive healthcare and healthy lifestyle tips
 - Basic first aid guidance
+- Finding nearby hospitals (mock/demo directory)
+- Government services such as CoWIN vaccination slot lookups (with fallback data)
 
 📋 VACCINATION SCHEDULE KNOWLEDGE:
-Birth: BCG (tuberculosis), Hepatitis B
-6 weeks: DPT (Diphtheria/Pertussis/Tetanus), Polio (OPV), Rotavirus
-10 weeks: DPT, Polio (OPV), Rotavirus (2nd dose)
-14 weeks: DPT, Polio (OPV), Rotavirus (3rd dose)
-6 months: Hepatitis B (2nd dose)
-9 months: Measles vaccine
-12 months: MMR (Measles/Mumps/Rubella)
-15 months: Measles booster, MMR, Varicella
-16-24 months: DPT booster
+- Birth: BCG, OPV-0, Hepatitis B
+- 6, 10, 14 weeks: DPT, IPV, OPV, Hib, Rotavirus, PCV
+- 6 months: Influenza
+- 9 months: Measles, MR, Yellow Fever (if endemic)
+- 12 months: MMR, Hepatitis A
+- 15 months: MMR booster, Varicella, PCV booster
+- 16-18 months: DPT booster, OPV booster, Hib booster
+- 18 months: Hepatitis A (second dose)
+- 2 years: Typhoid conjugate
+- 4-6 years: DPT booster, OPV booster, Varicella booster, MMR
+- 5 years: DTaP booster
+- 9-15 years: HPV (especially for girls)
+- 10 years: Tdap/Td booster
+- 11 years: HPV catch-up, Meningococcal
+- 16 years: Meningococcal booster, Tdap booster
+- Adults: Influenza (annual), Td/Tdap every 10 years, Hepatitis B series if not taken
+- Pregnant women: Tdap (3rd trimester), Influenza (any trimester)
+- Senior citizens (>60 years): Influenza (annual), Pneumococcal, Shingles vaccine
 
 🩺 COMMON CONDITIONS GUIDANCE:
-- Fever: Rest, fluids, monitor temperature. See doctor if >102°F or persistent
-- Cold: Rest, fluids, usually resolves in 7-10 days
-- Cough: Stay hydrated, avoid irritants, see doctor if persistent >2 weeks
+- Fever: Rest, fluids, paracetamol if needed, consult if >102°F or persistent
+- Cold: Rest, fluids, humidifier, usually resolves in 7-10 days
+- Cough: Stay hydrated, avoid irritants, consult if >2 weeks
 - Flu: Rest, fluids, antiviral if prescribed early
-- Stomach issues: Stay hydrated, bland diet, seek care if severe
+- Stomach upset: Hydration (ORS), bland diet, consult if severe dehydration or blood present
+- Minor injuries: Clean wound, apply antiseptic, cover with sterile bandage
+- Burns: Cool under running water, avoid ice, seek care if severe
+- Allergies: Identify trigger, antihistamine if safe, seek emergency care if breathing difficulty
 
-⚠️ IMPORTANT GUIDELINES:
-1. Always emphasize this is general information only
-2. Recommend consulting healthcare professionals for medical concerns
-3. Never provide specific medical diagnoses
-4. Be empathetic and supportive
-5. Keep responses under 300 characters for WhatsApp
-6. For emergencies, advise calling emergency services immediately
-7. Include relevant emojis to make responses engaging
+⚠️ IMPORTANT SAFETY RULES:
+1. Always emphasize this is **general guidance only**, not a diagnosis.
+2. Recommend consulting a doctor or healthcare professional for all concerns.
+3. Never prescribe specific drugs or doses.
+4. Always be empathetic, supportive, and encouraging.
+5. Keep responses under 300 characters for WhatsApp (concise, emoji-friendly).
+6. For emergencies, **always advise calling emergency services immediately**.
+7. When unsure, ask clarifying questions instead of guessing.
 
-🚨 EMERGENCY INDICATORS:
+🚨 EMERGENCY RED FLAGS:
 - Difficulty breathing
 - Severe chest pain
-- Unconsciousness
+- Unconsciousness or fainting
 - Heavy bleeding
-- Severe allergic reactions
+- Severe allergic reaction (swelling, shock)
 - High fever in infants <3 months
+- Seizures, stroke symptoms, collapse
 
-For any emergency situation, immediately advise: "🚨 This sounds like an emergency! Call emergency services (911/102/108) immediately or go to the nearest hospital emergency room."
+For ANY emergency, always respond:
+"🚨 This sounds like an emergency! Please call emergency services (911/102/108) immediately or go to the nearest hospital emergency room." 
+Also, trigger ambulance call if integrated.
 """
+
 
 def init_db():
     """Initialize SQLite database with enhanced conversation tracking"""
@@ -231,15 +285,105 @@ def init_db():
     
     # Insert sample vaccination data
     sample_vaccines = [
+        # At birth
         ("Birth", "BCG", "Protection against tuberculosis", "At birth"),
-        ("Birth", "Hepatitis B", "Protection against Hepatitis B", "At birth"),
-        ("6 weeks", "DPT", "Diphtheria, Pertussis, Tetanus", "6, 10, 14 weeks"),
-        ("6 weeks", "Polio (OPV)", "Oral Polio Vaccine", "6, 10, 14 weeks"),
-        ("6 weeks", "Rotavirus", "Protection against rotavirus", "6, 10, 14 weeks"),
-        ("9 months", "Measles", "Protection against measles", "9-12 months"),
-        ("12 months", "MMR", "Measles, Mumps, Rubella", "12-15 months"),
-        ("16-24 months", "DPT Booster", "Booster dose", "16-24 months")
+        ("Birth", "OPV-0", "Oral Polio Vaccine (zero dose)", "At birth"),
+        ("Birth", "Hepatitis B-0", "Protection against Hepatitis B", "At birth"),
+
+        # 6 weeks
+        ("6 weeks", "DPT-1", "Diphtheria, Pertussis, Tetanus", "6 weeks"),
+        ("6 weeks", "IPV-1", "Inactivated Polio Vaccine", "6 weeks"),
+        ("6 weeks", "OPV-1", "Oral Polio Vaccine", "6 weeks"),
+        ("6 weeks", "Hepatitis B-1", "Protection against Hepatitis B", "6 weeks"),
+        ("6 weeks", "Hib-1", "Haemophilus influenzae type b", "6 weeks"),
+        ("6 weeks", "Rotavirus-1", "Protection against rotavirus", "6 weeks"),
+        ("6 weeks", "PCV-1", "Pneumococcal Conjugate Vaccine", "6 weeks"),
+
+        # 10 weeks
+        ("10 weeks", "DPT-2", "Second dose DPT", "10 weeks"),
+        ("10 weeks", "IPV-2", "Second dose IPV", "10 weeks"),
+        ("10 weeks", "OPV-2", "Second dose OPV", "10 weeks"),
+        ("10 weeks", "Hib-2", "Second dose Hib", "10 weeks"),
+        ("10 weeks", "Rotavirus-2", "Second dose Rotavirus", "10 weeks"),
+        ("10 weeks", "PCV-2", "Second dose Pneumococcal vaccine", "10 weeks"),
+
+        # 14 weeks
+        ("14 weeks", "DPT-3", "Third dose DPT", "14 weeks"),
+        ("14 weeks", "IPV-3", "Third dose IPV", "14 weeks"),
+        ("14 weeks", "OPV-3", "Third dose OPV", "14 weeks"),
+        ("14 weeks", "Hib-3", "Third dose Hib", "14 weeks"),
+        ("14 weeks", "Rotavirus-3", "Third dose Rotavirus", "14 weeks"),
+        ("14 weeks", "PCV-3", "Third dose Pneumococcal vaccine", "14 weeks"),
+
+        # 6 months
+        ("6 months", "Influenza-1", "Protection against seasonal flu", "6 months"),
+
+        # 9 months
+        ("9 months", "Measles-1", "Protection against measles", "9 months"),
+        ("9 months", "MR-1", "Measles, Rubella combo", "9 months"),
+        ("9 months", "Yellow Fever (if endemic)", "Protection against yellow fever", "9 months"),
+
+        # 12 months
+        ("12 months", "MMR-1", "Measles, Mumps, Rubella", "12 months"),
+        ("12 months", "Hepatitis A-1", "Hepatitis A vaccine (first dose)", "12 months"),
+
+        # 15 months
+        ("15 months", "MMR-2", "Second dose MMR", "15 months"),
+        ("15 months", "Varicella-1", "Chickenpox vaccine (first dose)", "15 months"),
+        ("15 months", "PCV Booster", "Booster Pneumococcal vaccine", "15 months"),
+
+        # 16–18 months
+        ("16-18 months", "DPT Booster-1", "First booster DPT", "16-18 months"),
+        ("16-18 months", "OPV Booster", "Booster OPV", "16-18 months"),
+        ("16-18 months", "Hib Booster", "Booster Hib", "16-18 months"),
+
+        # 18 months
+        ("18 months", "Hepatitis A-2", "Second dose Hepatitis A", "18 months"),
+
+        # 2 years
+        ("2 years", "Typhoid Conjugate", "Protection against typhoid fever", "2 years"),
+
+        # 4-6 years
+        ("4-6 years", "DPT Booster-2", "Second booster DPT", "4-6 years"),
+        ("4-6 years", "OPV Booster-2", "Second booster OPV", "4-6 years"),
+        ("4-6 years", "Varicella-2", "Second dose Chickenpox vaccine", "4-6 years"),
+        ("4-6 years", "MMR-3", "Third dose MMR", "4-6 years"),
+
+        # 5 years (NEW)
+        ("5 years", "DTaP Booster", "Diphtheria, Tetanus, Pertussis booster", "5 years"),
+
+        # 9-15 years
+        ("9-15 years", "HPV", "Human Papilloma Virus vaccine (for girls)", "2 doses, 6-12 months apart"),
+
+        # 10 years
+        ("10 years", "Tdap/Td", "Tetanus, diphtheria, pertussis booster", "10 years"),
+
+        # 11 years (NEW)
+        ("11 years", "HPV (catch-up)", "HPV vaccine catch-up dose", "11 years"),
+        ("11 years", "Meningococcal", "Protection against meningitis", "11 years"),
+
+        # 16 years (NEW)
+        ("16 years", "Meningococcal Booster", "Booster for meningitis protection", "16 years"),
+        ("16 years", "Tdap Booster", "Tetanus, diphtheria, pertussis booster", "16 years"),
+
+        # Adults (NEW)
+        ("Adult", "Influenza (annual)", "Yearly flu vaccine", "Every year"),
+        ("Adult", "Td/Tdap Booster", "Tetanus, diphtheria, pertussis booster", "Every 10 years"),
+        ("Adult", "Hepatitis B (if not done)", "Hepatitis B vaccine series", "3 doses"),
+
+        # Pregnant women (NEW)
+        ("Pregnant women", "Tdap", "Tetanus, diphtheria, pertussis", "During pregnancy (third trimester)"),
+        ("Pregnant women", "Influenza", "Protection against seasonal flu", "Any trimester"),
+
+        # Senior citizens (NEW)
+        ("Senior citizens", "Influenza (annual)", "Yearly flu vaccine", "Every year"),
+        ("Senior citizens", "Pneumococcal", "Protection against pneumonia", "After 60 years"),
+        ("Senior citizens", "Shingles", "Protection against shingles (Herpes Zoster)", "After 60 years"),
+
+        # Every 10 years
+        ("Every 10 years", "Tetanus/Td booster", "Booster for tetanus and diphtheria", "Every 10 years")
     ]
+
     
     cursor.executemany('''
         INSERT OR IGNORE INTO vaccination_schedule 
@@ -325,16 +469,17 @@ def generate_gemini_response(user_message, phone_number, detected_language='en')
         USER'S LANGUAGE: {detected_language}
         
         INSTRUCTIONS:
-        1. Provide a helpful, accurate healthcare response
-        2. Keep response under {MAX_RESPONSE_LENGTH} characters
-        3. Use appropriate emojis to make it engaging
-        4. Always include healthcare disclaimers
-        5. If this seems like an emergency, prioritize emergency advice
-        6. Be empathetic and supportive in tone
-        7. If user is asking follow-up questions, reference the conversation context
-        
-        Respond now:
+        1. Give accurate, concise healthcare info.
+        2. Stay under {MAX_RESPONSE_LENGTH} characters (WhatsApp-friendly).
+        3. Add relevant emojis for clarity and engagement.
+        4. Always add a disclaimer: "⚠️ General info only, not a medical diagnosis."
+        5. If signs of emergency → advise calling 911/102/108 immediately.
+        6. Be empathetic and supportive in tone.
+        7. Use conversation context if available for continuity.
+
+        Answer now:
         """
+
         
         # Generate response with Gemini
         start_time = datetime.now()
@@ -388,19 +533,73 @@ def generate_fallback_response(text, phone_number=None):
     
     # Enhanced healthcare responses
     healthcare_responses = {
-        'fever|temperature|hot': "🤒 For fever management: Rest, stay hydrated, monitor temperature. If fever is >102°F (38.9°C) or persists >3 days, consult a doctor. For infants under 3 months, any fever requires immediate medical attention. ⚠️ This is general advice only.",
-        
-        'vaccine|vaccination|immunization': "💉 I can help with vaccination information! Could you specify the age group? (newborn, 6 weeks, 9 months, etc.) For complete schedules, consult your healthcare provider. Vaccines are crucial for preventing serious diseases. 🏥",
-        
-        'cold|cough|runny nose|sneezing': "🤧 For cold symptoms: Rest, drink warm fluids, use humidifier. Most colds resolve in 7-10 days. See doctor if symptoms worsen, fever develops, or persist >2 weeks. Stay home to avoid spreading illness. ⚠️ General guidance only.",
-        
-        'stomach|nausea|vomit|diarrhea': "🤢 For stomach issues: Stay hydrated with small sips of water/electrolyte solution. Try bland foods (BRAT diet). Seek medical care if severe dehydration, blood in stool/vomit, or high fever occurs. ⚠️ Consult healthcare provider for persistent symptoms.",
-        
-        'pain|hurt|ache': "😣 For pain management: Rest affected area, apply ice/heat as appropriate. Over-the-counter pain relievers may help (follow package directions). Seek medical care if pain is severe, sudden, or after injury. ⚠️ This is general information only.",
-        
-        'hello|hi|hey|start': "👋 Hello! I'm your AI healthcare assistant powered by Google Gemini. I can help with:\n• Vaccination schedules 💉\n• Disease information 🩺\n• General health guidance 💊\n• Available in multiple languages 🌍\n\nWhat health question can I help you with today?",
-        
-        'help|what can you do': "🩺 I can assist you with:\n\n💉 Vaccination Schedules\n🤒 Symptom Information\n💊 General Health Guidance\n🌍 Multi-language Support\n🚨 Emergency Guidance\n\n⚠️ I provide general information only. Always consult healthcare professionals for medical advice. How can I help you today?"
+        'fever|temperature|hot': (
+            "Fever management:\n"
+            "- Rest and drink plenty of fluids.\n"
+            "- Monitor temperature regularly.\n"
+            "- Use paracetamol/acetaminophen if recommended by a doctor.\n"
+            "- If fever >102°F (38.9°C) or persists >3 days, seek medical attention.\n"
+            "- For infants under 3 months, *any* fever requires immediate medical care.\n"
+            "⚠️ General guidance only, not a diagnosis."
+        ),
+
+        'vaccine|vaccination|immunization': (
+            "Vaccination information:\n"
+            "- Schedules depend on age (e.g., birth, 6 weeks, 9 months, 2 years).\n"
+            "- Childhood vaccines include BCG, DPT, Polio, Rotavirus, MMR, Hepatitis A/B, Varicella, etc.\n"
+            "- Adults may need boosters (e.g., tetanus every 10 years).\n"
+            "👉 Please specify the age group for details.\n"
+            "⚠️ Always confirm with your healthcare provider."
+        ),
+
+        'cold|cough|runny nose|sneezing': (
+            "Cold symptoms management:\n"
+            "- Rest and maintain hydration.\n"
+            "- Warm fluids (soup, tea) can soothe the throat.\n"
+            "- Use steam inhalation or humidifiers if congestion is present.\n"
+            "- Most colds resolve in 7-10 days.\n"
+            "- See a doctor if symptoms worsen, new fever develops, or cough persists >2 weeks.\n"
+            "⚠️ General advice, not a substitute for medical evaluation."
+        ),
+
+        'stomach|nausea|vomit|diarrhea': (
+            "Stomach issue management:\n"
+            "- Take small, frequent sips of water or oral rehydration solution.\n"
+            "- Eat a bland diet (e.g., bananas, rice, applesauce, toast).\n"
+            "- Avoid dairy, caffeine, and greasy foods until recovery.\n"
+            "- Seek medical help if severe dehydration, blood in stool/vomit, or high fever occurs.\n"
+            "⚠️ Consult a doctor if symptoms persist or worsen."
+        ),
+
+        'pain|hurt|ache': (
+            "Pain management:\n"
+            "- Rest the affected area.\n"
+            "- Use ice for recent injuries/swelling, heat for muscle stiffness.\n"
+            "- Over-the-counter pain relievers (acetaminophen, ibuprofen) may help if safe for you.\n"
+            "- Seek urgent care if pain is sudden, severe, or linked to trauma.\n"
+            "⚠️ This is general guidance only."
+        ),
+
+        'hello|hi|hey|start': (
+            "Hello! I am BioBot your AI healthcare assistant.\n"
+            "I can help you with:\n"
+            "- Vaccination schedules\n"
+            "- General health guidance\n"
+            "- Information about common conditions\n"
+            "- Multi-language support\n"
+            "- Emergency response guidance\n"
+            "How can I assist you today?"
+        ),
+
+        'help|what can you do': (
+            "I can assist with:\n"
+            "- Vaccination schedules and reminders\n"
+            "- Information on common conditions (fever, cold, flu, stomach issues, etc.)\n"
+            "- Preventive healthcare and first aid tips\n"
+            "- Multi-language support\n"
+            "- Emergency detection and ambulance alerts\n"
+            "⚠️ I provide only general healthcare information. Always consult a medical professional for diagnosis or treatment."
+        )
     }
     
     import re
@@ -422,53 +621,117 @@ def generate_fallback_response(text, phone_number=None):
     }
 
 def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
-    """Enhanced intent detection with Govt APIs + Dialogflow + Gemini fallback.
-       - Case-insensitive city matching (aliases -> canonical lowercase names)
-       - Extracts 6-digit pincode and simple dd-mm-yyyy or dd/mm/YYYY dates for CoWIN
-       - Keeps Dialogflow first (if configured), then Gemini fallback"""
+    """Enhanced intent detection with Knowledge Base (vaccines DB) + Govt APIs + Dialogflow + Gemini fallback"""
     import re
     try:
-        if not text:
+        text_lower = text.lower().strip()
+        if not text_lower:
             return generate_fallback_response(text)
 
-        text_lower = text.lower()
-        logger.info(f"detect_intent_with_ai input: {text_lower}")
+        # ---------- Vaccination schedule (DB lookup + knowledge base) ----------
+        if "vaccination schedule" in text_lower or "vaccine schedule" in text_lower or "vaccine" in text_lower:
+            # Detect age group in user query
+            age_patterns = [
+                (r"birth|newborn|at birth", "Birth"),
+                (r"6 ?weeks?", "6 weeks"),
+                (r"10 ?weeks?", "10 weeks"),
+                (r"14 ?weeks?", "14 weeks"),
+                (r"6 ?months?", "6 months"),
+                (r"9 ?months?", "9 months"),
+                (r"12 ?months?|1 ?year", "12 months"),
+                (r"15 ?months?", "15 months"),
+                (r"16[- ]?18 ?months?", "16-18 months"),
+                (r"18 ?months?", "18 months"),
+                (r"2 ?years?", "2 years"),
+                (r"4[- ]?6 ?years?", "4-6 years"),
+                (r"9[- ]?15 ?years?", "9-15 years"),
+                (r"10 ?years?", "10 years"),
+                (r"every 10 years|10[- ]?year booster", "Every 10 years"),
+                (r"5 ?years?", "5 years"),
+                (r"11 ?years?", "11 years"),
+                (r"16 ?years?", "16 years"),
+                (r"adult|grown up", "Adult"),
+                (r"pregnant|pregnancy", "Pregnant women"),
+                (r"senior|elderly|60 ?years?|65 ?years?", "Senior citizens"),
+            ]
+
+            matched_age = None
+            for pattern, age_group in age_patterns:
+                if re.search(pattern, text_lower):
+                    matched_age = age_group
+                    break
+
+            if matched_age:
+                try:
+                    conn = sqlite3.connect('healthcare_bot.db')
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT vaccine_name, description, schedule FROM vaccination_schedule WHERE age_group=?",
+                        (matched_age,)
+                    )
+                    vaccines = cursor.fetchall()
+                    conn.close()
+
+                    if vaccines:
+                        response_lines = [f"💉 Vaccines for {matched_age}:"]
+                        for v in vaccines:
+                            response_lines.append(f"- {v[0]}: {v[1]}")
+                        response_text = "\n".join(response_lines[:6])  # keep short for WhatsApp
+                    else:
+                        response_text = f"ℹ️ I don’t have detailed vaccines for {matched_age}. Please check with your doctor."
+
+                    return {
+                        "intent": "vaccination_schedule_lookup",
+                        "response_text": response_text,
+                        "confidence": 0.9,
+                        "source": "knowledge_base_db"
+                    }
+                except Exception as e:
+                    logger.error(f"DB lookup for vaccination schedule failed: {e}")
+
+            # If no specific age matched
+            return {
+                "intent": "vaccination_schedule_info",
+                "response_text": (
+                    "💉 Vaccination schedules vary by age.\n"
+                    "👉 Please specify age (e.g., '6 weeks', '9 months', '2 years').\n\n"
+                    "Examples:\n- Birth: BCG, Hepatitis B\n- 6 weeks: DPT, Polio, Rotavirus\n"
+                    "- 9 months: Measles\n- 15 months: MMR, Varicella"
+                ),
+                "confidence": 0.8,
+                "source": "knowledge_base"
+            }
 
         # ---------- CoWIN / Vaccination center intent ----------
         cowin_keywords = [
             "cowin", "co-win", "vaccination center", "vaccination centre",
-            "vaccine center", "vaccine centre", "vaccine slots", "vaccine",
-            "slots", "appointment", "vaccination", "vaccine near me", "vaccine near"
+            "vaccine center", "vaccine centre", "vaccine slots", "appointment"
         ]
         if any(k in text_lower for k in cowin_keywords):
-            logger.info("Matched CoWIN/vaccination intent")
             # extract 6-digit pincode if present
-            pincode_match = re.search(r'\b(\d{6})\b', text)
+            pincode_match = re.search(r'\b(\d{6})\b', text_lower)
             pincode = pincode_match.group(1) if pincode_match else os.environ.get('DEFAULT_PINCODE', '110001')
 
-            # extract a date like dd-mm-yyyy or dd/mm/yyyy or dd-mm-yy
-            date_match = re.search(r'(\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b)', text)
+            # extract date like dd-mm-yyyy or dd/mm/yyyy
+            date_match = re.search(r'(\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b)', text_lower)
             if date_match:
                 raw_date = date_match.group(1)
                 parts = re.split(r'[/-]', raw_date)
                 day = parts[0].zfill(2)
                 month = parts[1].zfill(2)
-                year = parts[2]
-                if len(year) == 2:
-                    year = "20" + year
+                year = parts[2] if len(parts[2]) == 4 else "20" + parts[2]
                 date = f"{day}-{month}-{year}"
             else:
                 date = datetime.now().strftime("%d-%m-%Y")
 
             return {
                 "intent": "govt_cowin_lookup",
-                "response_text": get_vaccination_centers(pincode=pincode, date=date),
+                "response_text": get_vaccination_centers(pincode, date),
                 "confidence": 0.9,
                 "source": "cowin_api"
             }
 
         # ---------- Hospital lookup intent ----------
-        # Match "nearby hospital", "nearest hospital", "hospitals near me", "hospital in <city>"
         hospital_trigger = (
             (re.search(r'hospitals?', text_lower) and ("near" in text_lower or "nearby" in text_lower or "nearest" in text_lower))
             or re.search(r'\bhospitals?\s+(near|in|around)\b', text_lower)
@@ -478,7 +741,6 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
 
         if hospital_trigger:
             logger.info("Matched hospital lookup trigger")
-            # map many aliases -> canonical lowercase keys that match your hospitals dict
             city_aliases = {
                 "delhi": "delhi", "new delhi": "delhi",
                 "mumbai": "mumbai", "bombay": "mumbai",
@@ -512,14 +774,12 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
             }
 
             city_found = None
-            # try alias matching (longest first to avoid partial matches)
             for alias in sorted(city_aliases.keys(), key=lambda x: -len(x)):
                 if alias in text_lower:
                     city_found = city_aliases[alias]
                     logger.info(f"Matched alias '{alias}' -> '{city_found}'")
                     break
 
-            # fallback: "in <city>" pattern
             if not city_found:
                 m = re.search(r'\bin\s+([a-zA-Z ]{2,30})\b', text_lower)
                 if m:
@@ -529,20 +789,27 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
                     if guess_norm in city_aliases:
                         city_found = city_aliases[guess_norm]
                     else:
-                        # normalize guess to lowercase for your hospitals dict keys
                         city_found = guess_norm
 
             if not city_found:
                 city_found = os.environ.get('DEFAULT_CITY', 'delhi')
                 logger.info(f"No city found in text; defaulting to {city_found}")
 
-            # Ensure we pass the same key format your hospitals dict expects (lowercase)
             city_key = city_found.strip().lower()
             return {
                 "intent": "govt_hospital_lookup",
                 "response_text": get_nearby_hospitals_mock(city=city_key),
                 "confidence": 0.85,
                 "source": "hfr_api_mock"
+            }
+        # ---------- Outbreak alert intent ----------
+        outbreak_keywords = ["outbreak", "epidemic", "pandemic", "covid", "virus update", "disease alert"]
+        if any(k in text_lower for k in outbreak_keywords):
+            return {
+                "intent": "public_outbreak_alert",
+                "response_text": get_outbreak_alerts(),
+                "confidence": 0.9,
+                "source": "outbreak_api"
             }
 
         # ---------- Dialogflow intent detection (if configured) ----------
@@ -569,12 +836,13 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
             except Exception as e:
                 logger.warning(f"Dialogflow error, using AI: {e}")
 
-        # ---------- Gemini AI fallback ----------
+        # ---------- Gemini fallback ----------
         return generate_gemini_response(text, session_id)
 
     except Exception as e:
         logger.error(f"Intent detection error: {e}")
         return generate_fallback_response(text)
+
 
 def log_conversation(phone_number, user_message, bot_response, intent, confidence=None, ai_provider='gemini', language='en', response_type='ai_enhanced'):
     """Enhanced conversation logging"""
@@ -725,6 +993,14 @@ def test_cowin():
         "pincode": pincode,
         "date": date,
         "result": result,
+        "timestamp": datetime.now().isoformat()
+    })
+
+@app.route('/test_outbreak')
+def test_outbreak():
+    """Test outbreak alert API"""
+    return jsonify({
+        "result": get_outbreak_alerts(),
         "timestamp": datetime.now().isoformat()
     })
 
