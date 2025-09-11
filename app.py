@@ -10,7 +10,7 @@ from googletrans import Translator
 import json
 import logging
 import re
-import requests, time
+import time
 import google.generativeai as genai
 import requests   # <-- added for Govt APIs
 
@@ -60,6 +60,41 @@ if GEMINI_API_KEY:
 else:
     gemini_model = None
     logger.warning("Gemini API key not configured")
+
+# --- Emergency keyword detection (safe version) ---
+EMERGENCY_PATTERNS = [
+    r"\bseizure\b",
+    r"\bnot breathing\b",
+    r"\bdifficulty breathing\b",
+    r"\bcan't breathe\b",
+    r"\bcannot breathe\b",
+    r"\bchest pain(s)?\b",
+    r"\bunconscious\b",
+    r"\bfaint(ing)?\b",
+    r"\bheavy bleeding\b",
+    r"\bstroke\b",
+    r"\bloss of consciousness\b",
+    r"\bsevere pain\b",
+    r"\bcollapse\b",
+    r"\bdying\b",
+    r"\bemergency\b",
+    r"\burgent\b",
+    r"\bneed help\b"  # safer than matching plain "help"
+]
+
+def is_emergency_message(text: str) -> bool:
+    """Check if the message contains emergency phrases (regex-based)."""
+    if not text:
+        return False
+    text = text.lower()
+    for p in EMERGENCY_PATTERNS:
+        try:
+            if re.search(p, text):
+                return True
+        except re.error:
+            # fallback: skip invalid pattern
+            continue
+    return False
 
 # --- Government of India API Integrations (CoWIN, HFR mock) ---
 def get_vaccination_centers(pincode, date):
@@ -513,11 +548,10 @@ def generate_gemini_response(user_message, phone_number, detected_language='en')
 
 def generate_fallback_response(text, phone_number=None):
     """Smart fallback response when AI fails"""
-    text_lower = text.lower()
+    text_lower = (text or "").lower()
     
-    # Emergency detection
-    emergency_keywords = ['emergency', 'urgent', 'help', 'pain', 'bleeding', 'unconscious', 'breathe', 'chest pain', 'severe']
-    if any(keyword in text_lower for keyword in emergency_keywords):
+    # Emergency detection (safe)
+    if is_emergency_message(text_lower):
         # 🚑 Trigger ambulance call
         trigger_ambulance_call(phone_number or "unknown-user")
         
@@ -619,6 +653,19 @@ def generate_fallback_response(text, phone_number=None):
         'confidence': 0.6,
         'source': 'intelligent_fallback'
     }
+def is_emergency_message(text: str) -> bool:
+    """Check if a message indicates an emergency situation."""
+    if not text:
+        return False
+
+    EMERGENCY_KEYWORDS = [
+        'seizure', 'not breathing', 'difficulty breathing', "can't breathe", 'cannot breathe',
+        'chest pain', 'chest pains', 'unconscious', 'fainting', 'bleeding', 'heavy bleeding',
+        'stroke', 'loss of consciousness', 'severe pain', 'collapse', 'dying',
+        'emergency', 'urgent', 'help'
+    ]
+    text_lower = text.lower()
+    return any(k in text_lower for k in EMERGENCY_KEYWORDS)
 
 def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
     """Enhanced intent detection with Knowledge Base (vaccines DB) + Govt APIs + Dialogflow + Gemini fallback"""
@@ -1051,28 +1098,21 @@ def webhook():
         ai_source = result.get('source', 'gemini')
 
         # -------------------------
-        # Emergency detection + ambulance trigger
+        # Emergency detection + ambulance trigger (safe)
         # -------------------------
-        EMERGENCY_KEYWORDS = [
-            'seizure', 'not breathing', 'difficulty breathing', "can't breathe", 'cannot breathe',
-            'chest pain', 'chest pains', 'unconscious', 'fainting', 'bleeding', 'heavy bleeding',
-            'stroke', 'loss of consciousness', 'severe pain', 'collapse', 'dying',
-            'emergency', 'urgent', 'help'
-        ]
-
         bot_resp_text = (bot_response or "").lower()
         user_text_for_check = (english_message or "").lower()
 
         is_emergency_intent = (intent == "emergency")
-        is_emergency_text = any(k in bot_resp_text for k in EMERGENCY_KEYWORDS)
-        is_emergency_user = any(k in user_text_for_check for k in EMERGENCY_KEYWORDS)
+        is_emergency_text_flag = is_emergency_message(bot_resp_text)
+        is_emergency_user_flag = is_emergency_message(user_text_for_check)
 
-        if is_emergency_intent or is_emergency_text or is_emergency_user:
+        if is_emergency_intent or is_emergency_text_flag or is_emergency_user_flag:
             logger.warning(
                 f"🚨 EMERGENCY detected (intent={intent}). "
                 f"is_emergency_intent={is_emergency_intent}, "
-                f"is_emergency_text={is_emergency_text}, "
-                f"is_emergency_user={is_emergency_user}"
+                f"is_emergency_text={is_emergency_text_flag}, "
+                f"is_emergency_user={is_emergency_user_flag}"
             )
             success, details = trigger_ambulance_call(from_number)
             if success:
