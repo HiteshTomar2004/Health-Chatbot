@@ -62,14 +62,14 @@ else:
 HEALTHCARE_CONTEXT = """
 You are a helpful healthcare assistant chatbot providing information about:
 
-🏥 HEALTHCARE TOPICS:
+ HEALTHCARE TOPICS:
 - Vaccination schedules for children and adults
 - Common diseases, symptoms, and general care advice
 - When to seek immediate medical attention
 - Preventive healthcare measures
 - Basic first aid guidance
 
-📋 VACCINATION SCHEDULE KNOWLEDGE:
+ VACCINATION SCHEDULE KNOWLEDGE:
 Birth: BCG (tuberculosis), Hepatitis B
 6 weeks: DPT (Diphtheria/Pertussis/Tetanus), Polio (OPV), Rotavirus
 10 weeks: DPT, Polio (OPV), Rotavirus (2nd dose)
@@ -80,14 +80,14 @@ Birth: BCG (tuberculosis), Hepatitis B
 15 months: Measles booster, MMR, Varicella
 16-24 months: DPT booster
 
-🩺 COMMON CONDITIONS GUIDANCE:
+ COMMON CONDITIONS GUIDANCE:
 - Fever: Rest, fluids, monitor temperature. See doctor if >102°F or persistent
 - Cold: Rest, fluids, usually resolves in 7-10 days
 - Cough: Stay hydrated, avoid irritants, see doctor if persistent >2 weeks
 - Flu: Rest, fluids, antiviral if prescribed early
 - Stomach issues: Stay hydrated, bland diet, seek care if severe
 
-⚠️ IMPORTANT GUIDELINES:
+⚠ IMPORTANT GUIDELINES:
 1. Always emphasize this is general information only
 2. Recommend consulting healthcare professionals for medical concerns
 3. Never provide specific medical diagnoses
@@ -96,7 +96,7 @@ Birth: BCG (tuberculosis), Hepatitis B
 6. For emergencies, advise calling emergency services immediately
 7. Include relevant emojis to make responses engaging
 
-🚨 EMERGENCY INDICATORS:
+ EMERGENCY INDICATORS:
 - Difficulty breathing
 - Severe chest pain
 - Unconsciousness
@@ -399,18 +399,18 @@ def log_conversation(phone_number, user_message, bot_response, intent, confidenc
 @app.route('/')
 def home():
     """Enhanced home endpoint with Gemini status"""
-    gemini_status = "✅ Configured" if GEMINI_API_KEY else "❌ Not configured"
+    gemini_status = "Configured" if GEMINI_API_KEY else "Not configured"
     
     return jsonify({
-        'status': '🤖 AI-Enhanced Healthcare WhatsApp Bot (Gemini Powered)',
+        'status': 'AI-Enhanced Healthcare WhatsApp Bot',
         'ai_provider': 'Google Gemini Pro',
         'gemini_status': gemini_status,
         'features': [
-            '💬 Intelligent AI responses',
-            '🧠 Conversation context memory', 
-            '🌍 Multi-language support',
-            '🩺 Healthcare expertise',
-            '🚨 Emergency detection'
+            'Intelligent AI responses',
+            'Conversation context memory', 
+            'Multi-language support',
+            'Healthcare expertise',
+            'Emergency detection'
         ],
         'endpoints': {
             'webhook': '/webhook',
@@ -498,13 +498,13 @@ def webhook():
         response = MessagingResponse()
         response.message(bot_response)
         
-        logger.info(f"🤖 Sent AI response via {ai_source}")
+        logger.info(f" Sent AI response via {ai_source}")
         return str(response)
         
     except Exception as e:
         logger.error(f"Webhook error: {e}")
         response = MessagingResponse()
-        response.message("🤖 I encountered a technical issue. Please try again, and if problems persist, consult with a healthcare professional. 🏥")
+        response.message(" I encountered a technical issue. Please try again, and if problems persist, consult with a healthcare professional. ")
         return str(response)
 
 @app.route('/stats')
