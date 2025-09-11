@@ -3,12 +3,15 @@ import sqlite3
 import os
 from datetime import datetime
 from twilio.twiml.messaging_response import MessagingResponse
+from twilio.twiml.voice_response import VoiceResponse
 from twilio.rest import Client
 from google.cloud import dialogflow
 from googletrans import Translator
 import json
 import logging
+import re
 import google.generativeai as genai
+import requests   # <-- added for Govt APIs
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -28,7 +31,6 @@ GOOGLE_PROJECT_ID = os.environ.get('GOOGLE_PROJECT_ID')
 GOOGLE_LANGUAGE_CODE = 'en-US'
 
 # --- START: Write Dialogflow service account JSON from env into a temp file ---
-# This allows Dialogflow client libraries to authenticate on Railway (or other platforms)
 if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON"):
     try:
         creds_path = "/tmp/gcp_creds.json"
@@ -42,7 +44,7 @@ if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON"):
 
 # Gemini AI Configuration
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY')
-GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-pro')
+GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-1.5-flash')
 MAX_RESPONSE_LENGTH = int(os.environ.get('MAX_RESPONSE_LENGTH', '300'))
 AI_TEMPERATURE = float(os.environ.get('AI_TEMPERATURE', '0.7'))
 
@@ -58,18 +60,95 @@ else:
     gemini_model = None
     logger.warning("Gemini API key not configured")
 
+# --- Government of India API Integrations (CoWIN, HFR mock) ---
+def get_vaccination_centers(pincode, date):
+    """Fetch vaccination centers from CoWIN API (with mock fallback)"""
+    url = f"https://cdn-api.co-vin.in/api/v2/appointment/sessions/public/findByPin?pincode={pincode}&date={date}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0 Safari/537.36",
+        "Accept-Language": "en_US",
+        "Accept": "application/json"
+    }
+    try:
+        res = requests.get(url, headers=headers, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
+            if "sessions" in data and data["sessions"]:
+                centers = [
+                    f"{s['name']} ({s['address']}) - {s['vaccine']} ({s['available_capacity']} slots)"
+                    for s in data["sessions"][:3]
+                ]
+                return "\n".join(centers)
+            else:
+                return "No vaccination centers found for that pincode/date."
+        else:
+            logger.warning(f"CoWIN API error {res.status_code}, using mock fallback")
+    except Exception as e:
+        logger.error(f"CoWIN exception: {e}, using mock fallback")
+
+    # Mock fallback
+    mock_centers = [
+        "Apollo Hospital (Delhi) - COVISHIELD (25 slots)",
+        "AIIMS Delhi - COVAXIN (40 slots)",
+        "Fortis Healthcare - Sputnik V (15 slots)"
+    ]
+    return "⚠️ Using demo data:\n" + "\n".join(mock_centers)
+
+def get_nearby_hospitals_mock(city="Delhi"):
+    """Mock Health Facility Registry (HFR) search with state capitals"""
+    hospitals = {
+        "delhi": ["AIIMS Delhi 🏥", "Safdarjung Hospital 🏥", "Lok Nayak Hospital 🏥"],
+        "mumbai": ["JJ Hospital 🏥", "KEM Hospital 🏥", "Sion Hospital 🏥"],
+        "bengaluru": ["NIMHANS 🏥", "Manipal Hospital 🏥", "St. John's Medical College 🏥"],
+        "chennai": ["Apollo Hospital 🏥", "Stanley Medical College 🏥", "Fortis Malar Hospital 🏥"],
+        "kolkata": ["SSKM Hospital 🏥", "Apollo Gleneagles 🏥", "Peerless Hospital 🏥"],
+        "hyderabad": ["Osmania General Hospital 🏥", "Apollo Hospital 🏥", "KIMS Hospital 🏥"],
+        "thiruvananthapuram": ["Medical College Hospital 🏥", "KIMSHEALTH 🏥", "Ananthapuri Hospital 🏥"],
+        "bhopal": ["AIIMS Bhopal 🏥", "Hamidia Hospital 🏥", "Bansal Hospital 🏥"],
+        "lucknow": ["KGMU 🏥", "SGPGIMS 🏥", "Ram Manohar Lohia Hospital 🏥"],
+        "jaipur": ["SMS Hospital 🏥", "Fortis Jaipur 🏥", "CK Birla Hospital 🏥"],
+        "patna": ["AIIMS Patna 🏥", "PMCH 🏥", "Ruban Memorial Hospital 🏥"],
+        "ranchi": ["RIMS Ranchi 🏥", "Santevita Hospital 🏥", "Medanta Ranchi 🏥"],
+        "raipur": ["AIIMS Raipur 🏥", "Ramkrishna CARE Hospital 🏥", "Dr. Bhimrao Ambedkar Hospital 🏥"],
+        "gandhinagar": ["Civil Hospital Ahmedabad 🏥", "Apollo Ahmedabad 🏥", "Zydus Hospital 🏥"],
+        "bhubaneswar": ["AIIMS Bhubaneswar 🏥", "KIMS Bhubaneswar 🏥", "SUM Hospital 🏥"],
+        "shimla": ["IGMC Shimla 🏥", "Deen Dayal Upadhyay Hospital 🏥", "Fortis Hospital Mohali 🏥"],
+        "dehradun": ["AIIMS Rishikesh 🏥", "Max Hospital Dehradun 🏥", "Himalayan Hospital 🏥"],
+        "panaji": ["Goa Medical College 🏥", "Manipal Hospital Goa 🏥", "Apollo Victor Hospital 🏥"],
+        "shillong": ["NEIGRIHMS 🏥", "Civil Hospital Shillong 🏥", "Nazareth Hospital 🏥"],
+        "imphal": ["JNIMS 🏥", "RIMS Imphal 🏥", "Shija Hospitals 🏥"],
+        "aizawl": ["Civil Hospital Aizawl 🏥", "Zoram Medical College 🏥"],
+        "agartala": ["IGM Hospital 🏥", "Tripura Medical College 🏥", "Agartala Govt. Medical College 🏥"],
+        "kohima": ["Naga Hospital 🏥", "Christian Institute of Health Sciences 🏥"],
+        "itanagar": ["TRIHMS 🏥", "Heema Hospital 🏥"],
+        "gangtok": ["CRH Sikkim Manipal 🏥", "STNM Hospital 🏥"],
+        "dispur": ["GMCH Guwahati 🏥", "Apollo Guwahati 🏥", "GNRC Hospital 🏥"],
+        "srinagar": ["SKIMS 🏥", "SMHS Hospital 🏥", "Bone & Joint Hospital 🏥"],
+        "chandigarh": ["PGIMER Chandigarh 🏥", "GMCH Sector-32 🏥", "Fortis Mohali 🏥"],
+        "puducherry": ["JIPMER 🏥", "Mahatma Gandhi Medical College 🏥", "Indira Gandhi Govt. Hospital 🏥"]
+    }
+
+    city_key = city.strip().lower()
+    if city_key in hospitals:
+        return "\n".join(hospitals[city_key])
+    # fallback to title-case keys (if needed)
+    city_title = city.strip().title()
+    if city_title in hospitals:
+        return "\n".join(hospitals[city_title])
+    return "\n".join(hospitals.get(city_key, ["No hospitals found"]))
+
 # Healthcare knowledge base for context
 HEALTHCARE_CONTEXT = """
 You are a helpful healthcare assistant chatbot providing information about:
 
- HEALTHCARE TOPICS:
+🏥 HEALTHCARE TOPICS:
 - Vaccination schedules for children and adults
 - Common diseases, symptoms, and general care advice
 - When to seek immediate medical attention
 - Preventive healthcare measures
 - Basic first aid guidance
 
- VACCINATION SCHEDULE KNOWLEDGE:
+📋 VACCINATION SCHEDULE KNOWLEDGE:
 Birth: BCG (tuberculosis), Hepatitis B
 6 weeks: DPT (Diphtheria/Pertussis/Tetanus), Polio (OPV), Rotavirus
 10 weeks: DPT, Polio (OPV), Rotavirus (2nd dose)
@@ -80,14 +159,14 @@ Birth: BCG (tuberculosis), Hepatitis B
 15 months: Measles booster, MMR, Varicella
 16-24 months: DPT booster
 
- COMMON CONDITIONS GUIDANCE:
+🩺 COMMON CONDITIONS GUIDANCE:
 - Fever: Rest, fluids, monitor temperature. See doctor if >102°F or persistent
 - Cold: Rest, fluids, usually resolves in 7-10 days
 - Cough: Stay hydrated, avoid irritants, see doctor if persistent >2 weeks
 - Flu: Rest, fluids, antiviral if prescribed early
 - Stomach issues: Stay hydrated, bland diet, seek care if severe
 
-⚠ IMPORTANT GUIDELINES:
+⚠️ IMPORTANT GUIDELINES:
 1. Always emphasize this is general information only
 2. Recommend consulting healthcare professionals for medical concerns
 3. Never provide specific medical diagnoses
@@ -96,7 +175,7 @@ Birth: BCG (tuberculosis), Hepatitis B
 6. For emergencies, advise calling emergency services immediately
 7. Include relevant emojis to make responses engaging
 
- EMERGENCY INDICATORS:
+🚨 EMERGENCY INDICATORS:
 - Difficulty breathing
 - Severe chest pain
 - Unconsciousness
@@ -287,19 +366,25 @@ def generate_gemini_response(user_message, phone_number, detected_language='en')
         logger.error(f"Gemini AI error: {e}")
         return generate_fallback_response(user_message)
 
-def generate_fallback_response(text):
+def generate_fallback_response(text, phone_number=None):
     """Smart fallback response when AI fails"""
     text_lower = text.lower()
     
     # Emergency detection
     emergency_keywords = ['emergency', 'urgent', 'help', 'pain', 'bleeding', 'unconscious', 'breathe', 'chest pain', 'severe']
     if any(keyword in text_lower for keyword in emergency_keywords):
+        # 🚑 Trigger ambulance call
+        trigger_ambulance_call(phone_number or "unknown-user")
+        
         return {
             'intent': 'emergency',
-            'response_text': "🚨 If this is a medical emergency, please call emergency services immediately (911/102/108) or go to the nearest hospital emergency room. For non-emergencies, I'm here to help with health information.",
-            'confidence': 0.8,
+            'response_text': "🚨 This seems urgent! I am alerting ambulance services 🚑. Meanwhile, please call 102/108 immediately or rush to the nearest hospital.",
+            'confidence': 0.9,
             'source': 'emergency_fallback'
         }
+    
+    # (rest of your fallback responses stay the same...)
+
     
     # Enhanced healthcare responses
     healthcare_responses = {
@@ -337,25 +422,143 @@ def generate_fallback_response(text):
     }
 
 def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
-    """Enhanced intent detection with AI fallback"""
+    """Enhanced intent detection with Govt APIs + Dialogflow + Gemini fallback.
+       - Case-insensitive city matching (aliases -> canonical lowercase names)
+       - Extracts 6-digit pincode and simple dd-mm-yyyy or dd/mm/YYYY dates for CoWIN
+       - Keeps Dialogflow first (if configured), then Gemini fallback"""
+    import re
     try:
-        # Try Dialogflow first if configured
+        if not text:
+            return generate_fallback_response(text)
+
+        text_lower = text.lower()
+        logger.info(f"detect_intent_with_ai input: {text_lower}")
+
+        # ---------- CoWIN / Vaccination center intent ----------
+        cowin_keywords = [
+            "cowin", "co-win", "vaccination center", "vaccination centre",
+            "vaccine center", "vaccine centre", "vaccine slots", "vaccine",
+            "slots", "appointment", "vaccination", "vaccine near me", "vaccine near"
+        ]
+        if any(k in text_lower for k in cowin_keywords):
+            logger.info("Matched CoWIN/vaccination intent")
+            # extract 6-digit pincode if present
+            pincode_match = re.search(r'\b(\d{6})\b', text)
+            pincode = pincode_match.group(1) if pincode_match else os.environ.get('DEFAULT_PINCODE', '110001')
+
+            # extract a date like dd-mm-yyyy or dd/mm/yyyy or dd-mm-yy
+            date_match = re.search(r'(\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b)', text)
+            if date_match:
+                raw_date = date_match.group(1)
+                parts = re.split(r'[/-]', raw_date)
+                day = parts[0].zfill(2)
+                month = parts[1].zfill(2)
+                year = parts[2]
+                if len(year) == 2:
+                    year = "20" + year
+                date = f"{day}-{month}-{year}"
+            else:
+                date = datetime.now().strftime("%d-%m-%Y")
+
+            return {
+                "intent": "govt_cowin_lookup",
+                "response_text": get_vaccination_centers(pincode=pincode, date=date),
+                "confidence": 0.9,
+                "source": "cowin_api"
+            }
+
+        # ---------- Hospital lookup intent ----------
+        # Match "nearby hospital", "nearest hospital", "hospitals near me", "hospital in <city>"
+        hospital_trigger = (
+            (re.search(r'hospitals?', text_lower) and ("near" in text_lower or "nearby" in text_lower or "nearest" in text_lower))
+            or re.search(r'\bhospitals?\s+(near|in|around)\b', text_lower)
+            or re.search(r'\bnear me\b', text_lower)
+            or re.search(r'\bhospital\s+in\s+[a-zA-Z]', text_lower)
+        )
+
+        if hospital_trigger:
+            logger.info("Matched hospital lookup trigger")
+            # map many aliases -> canonical lowercase keys that match your hospitals dict
+            city_aliases = {
+                "delhi": "delhi", "new delhi": "delhi",
+                "mumbai": "mumbai", "bombay": "mumbai",
+                "bengaluru": "bengaluru", "bangalore": "bengaluru",
+                "chennai": "chennai", "madras": "chennai",
+                "kolkata": "kolkata", "calcutta": "kolkata",
+                "hyderabad": "hyderabad",
+                "thiruvananthapuram": "thiruvananthapuram", "trivandrum": "thiruvananthapuram",
+                "bhopal": "bhopal",
+                "lucknow": "lucknow",
+                "jaipur": "jaipur",
+                "patna": "patna",
+                "ranchi": "ranchi",
+                "raipur": "raipur",
+                "gandhinagar": "gandhinagar",
+                "bhubaneswar": "bhubaneswar",
+                "shimla": "shimla",
+                "dehradun": "dehradun", "rishikesh": "dehradun",
+                "panaji": "panaji",
+                "shillong": "shillong",
+                "imphal": "imphal",
+                "aizawl": "aizawl",
+                "agartala": "agartala",
+                "kohima": "kohima",
+                "itanagar": "itanagar",
+                "gangtok": "gangtok",
+                "dispur": "dispur", "guwahati": "dispur",
+                "srinagar": "srinagar",
+                "chandigarh": "chandigarh",
+                "puducherry": "puducherry", "pondicherry": "puducherry",
+            }
+
+            city_found = None
+            # try alias matching (longest first to avoid partial matches)
+            for alias in sorted(city_aliases.keys(), key=lambda x: -len(x)):
+                if alias in text_lower:
+                    city_found = city_aliases[alias]
+                    logger.info(f"Matched alias '{alias}' -> '{city_found}'")
+                    break
+
+            # fallback: "in <city>" pattern
+            if not city_found:
+                m = re.search(r'\bin\s+([a-zA-Z ]{2,30})\b', text_lower)
+                if m:
+                    guess = m.group(1).strip()
+                    guess_norm = guess.lower()
+                    logger.info(f"Found candidate city via 'in' pattern: '{guess_norm}'")
+                    if guess_norm in city_aliases:
+                        city_found = city_aliases[guess_norm]
+                    else:
+                        # normalize guess to lowercase for your hospitals dict keys
+                        city_found = guess_norm
+
+            if not city_found:
+                city_found = os.environ.get('DEFAULT_CITY', 'delhi')
+                logger.info(f"No city found in text; defaulting to {city_found}")
+
+            # Ensure we pass the same key format your hospitals dict expects (lowercase)
+            city_key = city_found.strip().lower()
+            return {
+                "intent": "govt_hospital_lookup",
+                "response_text": get_nearby_hospitals_mock(city=city_key),
+                "confidence": 0.85,
+                "source": "hfr_api_mock"
+            }
+
+        # ---------- Dialogflow intent detection (if configured) ----------
         if GOOGLE_PROJECT_ID:
             try:
                 session_client = dialogflow.SessionsClient()
                 session = session_client.session_path(GOOGLE_PROJECT_ID, session_id)
-                
                 text_input = dialogflow.TextInput(text=text, language_code=language_code)
                 query_input = dialogflow.QueryInput(text=text_input)
-                
                 response = session_client.detect_intent(
                     request={"session": session, "query_input": query_input}
                 )
-                
+
                 intent_name = response.query_result.intent.display_name
                 confidence = response.query_result.intent_detection_confidence
-                
-                # If high confidence and not fallback, use Dialogflow
+
                 if confidence > 0.6 and 'fallback' not in intent_name.lower():
                     return {
                         'intent': intent_name,
@@ -365,10 +568,10 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
                     }
             except Exception as e:
                 logger.warning(f"Dialogflow error, using AI: {e}")
-        
-        # Use Gemini AI for intelligent responses
+
+        # ---------- Gemini AI fallback ----------
         return generate_gemini_response(text, session_id)
-        
+
     except Exception as e:
         logger.error(f"Intent detection error: {e}")
         return generate_fallback_response(text)
@@ -395,22 +598,67 @@ def log_conversation(phone_number, user_message, bot_response, intent, confidenc
     except Exception as e:
         logger.error(f"Database logging error: {e}")
         return None
+    
+EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "+917982677717")  # fallback - don't rely on this in prod
+TWILIO_CALLER_NUMBER = os.environ.get("TWILIO_PHONE_NUMBER")    # must be a Twilio number
+CALL_TEST_MODE = os.environ.get("CALL_TEST_MODE", "true").lower() in ("1","true","yes")
+    
+
+def trigger_ambulance_call(user_phone):
+    """
+    Trigger ambulance call (mock by default).
+    Returns (True, "sid") if call created, (False, "reason") otherwise.
+    - In CALL_TEST_MODE True -> does not place a real call; logs mock event only.
+    - Use EMERGENCY_NUMBER or optionally call user's emergency contact.
+    """
+    try:
+        logger.info(f"🚑 trigger_ambulance_call invoked for user: {user_phone}; test_mode={CALL_TEST_MODE}")
+
+        # Safety: do not call national emergency numbers in test mode
+        if CALL_TEST_MODE:
+            logger.info(f"CALL_TEST_MODE enabled — mock ambulance trigger for {user_phone}")
+            return True, "mocked-call"
+
+        # Ensure Twilio client and caller number exist
+        if not twilio_client or not TWILIO_CALLER_NUMBER:
+            msg = "Twilio client or TWILIO_PHONE_NUMBER not configured"
+            logger.warning(msg)
+            return False, msg
+
+        # Destination for call — prefer EMERGENCY_NUMBER env var; otherwise, use user's phone if verified
+        to_number = os.environ.get("EMERGENCY_NUMBER")
+        if not to_number:
+            # fallback: notify user's phone (only if verified on Twilio trial)
+            to_number = user_phone
+        # Make sure 'to_number' is E.164 formatted in your use-case
+
+        call = twilio_client.calls.create(
+            to=to_number,
+            from_=TWILIO_CALLER_NUMBER,
+            url=os.environ.get("TWILIO_VOICE_URL", "https://healthcare-chatbot-production-cad4.up.railway.app/voice"),  # set via env
+            method="POST"
+        )
+        logger.info(f"Twilio call created SID={getattr(call, 'sid', 'unknown')} to={to_number}")
+        return True, getattr(call, 'sid', 'no-sid')
+    except Exception as e:
+        logger.error(f"trigger_ambulance_call failed: {e}")
+        return False, str(e)
 
 @app.route('/')
 def home():
     """Enhanced home endpoint with Gemini status"""
-    gemini_status = "Configured" if GEMINI_API_KEY else "Not configured"
+    gemini_status = "✅ Configured" if GEMINI_API_KEY else "❌ Not configured"
     
     return jsonify({
-        'status': 'AI-Enhanced Healthcare WhatsApp Bot',
+        'status': '🤖 AI-Enhanced Healthcare WhatsApp Bot (Gemini Powered)',
         'ai_provider': 'Google Gemini Pro',
         'gemini_status': gemini_status,
         'features': [
-            'Intelligent AI responses',
-            'Conversation context memory', 
-            'Multi-language support',
-            'Healthcare expertise',
-            'Emergency detection'
+            '💬 Intelligent AI responses',
+            '🧠 Conversation context memory', 
+            '🌍 Multi-language support',
+            '🩺 Healthcare expertise',
+            '🚨 Emergency detection'
         ],
         'endpoints': {
             'webhook': '/webhook',
@@ -432,16 +680,16 @@ def health_check():
 
 @app.route('/test_ai')
 def test_ai():
-    """Test Gemini AI response generation"""
+    """Test full intent detection (Govt APIs + Dialogflow + Gemini fallback)"""
     test_query = request.args.get('query', 'What are symptoms of fever?')
     
     try:
-        result = generate_gemini_response(test_query, 'test_session')
+        result = detect_intent_with_ai(test_query, 'test_session')
         
         return jsonify({
             'query': test_query,
             'ai_response': result,
-            'gemini_status': 'working',
+            'gemini_status': 'working' if GEMINI_API_KEY else 'not_configured',
             'timestamp': datetime.now().isoformat()
         })
     except Exception as e:
@@ -451,39 +699,125 @@ def test_ai():
             'gemini_status': 'error',
             'timestamp': datetime.now().isoformat()
         }), 500
+    
+@app.route("/voice", methods=["GET", "POST"])
+def voice():
+    if request.method == "GET":
+        return "Voice endpoint is up ✅"
+    response = VoiceResponse()
+    response.say(
+        "🚑 An ambulance has been requested. Please dispatch immediately!",
+        voice="alice",
+        language="en-IN"
+    )
+    return str(response)
+
+
+@app.route('/test_cowin')
+def test_cowin():
+    """Test CoWIN API lookup for vaccination centers"""
+    pincode = request.args.get('pincode', '110001')
+    date = request.args.get('date', datetime.now().strftime("%d-%m-%Y"))
+    
+    result = get_vaccination_centers(pincode, date)
+    
+    return jsonify({
+        "pincode": pincode,
+        "date": date,
+        "result": result,
+        "timestamp": datetime.now().isoformat()
+    })
+
+@app.route('/test_hospital')
+def test_hospital():
+    """Test hospital lookup mock API (case-insensitive)"""
+    city = request.args.get("city", "Delhi")
+    try:
+        result = get_nearby_hospitals_mock(city)
+        return jsonify({
+            "city": city,
+            "result": result,
+            "timestamp": datetime.now().isoformat()
+        })
+    except Exception as e:
+        return jsonify({
+            "city": city,
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        }), 500
 
 @app.route('/webhook', methods=['POST'])
 def webhook():
-    """Main webhook with Gemini AI integration"""
+    """Main webhook with Gemini AI integration + Emergency Ambulance trigger"""
     try:
         from_number = request.form.get('From', '').replace('whatsapp:', '')
         message_body = request.form.get('Body', '')
-        
+
         logger.info(f"📱 Message from {from_number}: {message_body}")
-        
+
         if not message_body:
             return str(MessagingResponse())
-        
+
         # Detect language
         detected_lang = detect_language(message_body)
-        
-        # Translate to English for processing if needed
-        english_message = translate_text(message_body, 'en', detected_lang) if detected_lang != 'en' else message_body
-        
-        # Get AI-enhanced response
+        english_message = (
+            translate_text(message_body, 'en', detected_lang)
+            if detected_lang != 'en' else message_body
+        )
+
+        # Detect intent
         session_id = from_number.replace('+', '')
         result = detect_intent_with_ai(english_message, session_id)
-        
+
         bot_response = result['response_text']
         intent = result['intent']
         confidence = result.get('confidence', 0.0)
         ai_source = result.get('source', 'gemini')
-        
-        # Translate response back to user's language if needed
+
+        # -------------------------
+        # Emergency detection + ambulance trigger
+        # -------------------------
+        EMERGENCY_KEYWORDS = [
+            'seizure', 'not breathing', 'difficulty breathing', "can't breathe", 'cannot breathe',
+            'chest pain', 'chest pains', 'unconscious', 'fainting', 'bleeding', 'heavy bleeding',
+            'stroke', 'loss of consciousness', 'severe pain', 'collapse', 'dying',
+            'emergency', 'urgent', 'help'
+        ]
+
+        bot_resp_text = (bot_response or "").lower()
+        user_text_for_check = (english_message or "").lower()
+
+        is_emergency_intent = (intent == "emergency")
+        is_emergency_text = any(k in bot_resp_text for k in EMERGENCY_KEYWORDS)
+        is_emergency_user = any(k in user_text_for_check for k in EMERGENCY_KEYWORDS)
+
+        if is_emergency_intent or is_emergency_text or is_emergency_user:
+            logger.warning(
+                f"🚨 EMERGENCY detected (intent={intent}). "
+                f"is_emergency_intent={is_emergency_intent}, "
+                f"is_emergency_text={is_emergency_text}, "
+                f"is_emergency_user={is_emergency_user}"
+            )
+            success, details = trigger_ambulance_call(from_number)
+            if success:
+                logger.info(f"✅ Ambulance trigger succeeded, Call SID={details}")
+                bot_response += (
+                    f"\n\n🚑 I've triggered an ambulance call."
+                    f" (SID: {details if details != 'mocked-call' else 'test-mode'})"
+                    f"\nPlease also dial 102/108 immediately!"
+                )
+            else:
+                logger.error(f"❌ Ambulance trigger failed: {details}")
+                bot_response += (
+                    "\n\n⚠️ I couldn’t place the call automatically."
+                    " Please dial emergency services (102/108/911) right now."
+                )
+
+        # Translate back to user’s language
         if detected_lang != 'en':
             bot_response = translate_text(bot_response, detected_lang, 'en')
-        
-        # Log conversation with AI details
+
+        # Log conversation
         log_conversation(
             phone_number=from_number,
             user_message=message_body,
@@ -493,18 +827,21 @@ def webhook():
             ai_provider=ai_source,
             language=detected_lang
         )
-        
-        # Send response via Twilio
+
+        # Reply via Twilio
         response = MessagingResponse()
         response.message(bot_response)
-        
-        logger.info(f" Sent AI response via {ai_source}")
+
+        logger.info(f"🤖 Sent AI response via {ai_source}")
         return str(response)
-        
+
     except Exception as e:
         logger.error(f"Webhook error: {e}")
         response = MessagingResponse()
-        response.message(" I encountered a technical issue. Please try again, and if problems persist, consult with a healthcare professional. ")
+        response.message(
+            "🤖 I encountered a technical issue. Please try again, and if problems persist, "
+            "consult with a healthcare professional. 🏥"
+        )
         return str(response)
 
 @app.route('/stats')
