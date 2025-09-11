@@ -549,15 +549,16 @@ def generate_gemini_response(user_message, phone_number, detected_language='en')
 def generate_fallback_response(text, phone_number=None):
     """Smart fallback response when AI fails"""
     text_lower = (text or "").lower()
-    
-    # Emergency detection (safe)
-    if is_emergency_message(text_lower):
-        # 🚑 Trigger ambulance call
-        trigger_ambulance_call(phone_number or "unknown-user")
-        
+
+    # Emergency detection (ONLY trigger for real user messages with a phone_number)
+    if phone_number and is_emergency_message(text_lower):
+        trigger_ambulance_call(phone_number)
         return {
             'intent': 'emergency',
-            'response_text': "🚨 This seems urgent! I am alerting ambulance services 🚑. Meanwhile, please call 102/108 immediately or rush to the nearest hospital.",
+            'response_text': (
+                "🚨 This seems urgent! Please call 102/108 immediately "
+                "or go to the nearest hospital emergency room."
+            ),
             'confidence': 0.9,
             'source': 'emergency_fallback'
         }
@@ -1104,14 +1105,12 @@ def webhook():
         user_text_for_check = (english_message or "").lower()
 
         is_emergency_intent = (intent == "emergency")
-        is_emergency_text_flag = is_emergency_message(bot_resp_text)
         is_emergency_user_flag = is_emergency_message(user_text_for_check)
 
-        if is_emergency_intent or is_emergency_text_flag or is_emergency_user_flag:
+        if is_emergency_intent or is_emergency_user_flag:
             logger.warning(
                 f"🚨 EMERGENCY detected (intent={intent}). "
                 f"is_emergency_intent={is_emergency_intent}, "
-                f"is_emergency_text={is_emergency_text_flag}, "
                 f"is_emergency_user={is_emergency_user_flag}"
             )
             success, details = trigger_ambulance_call(from_number)
@@ -1125,7 +1124,7 @@ def webhook():
             else:
                 logger.error(f"❌ Ambulance trigger failed: {details}")
                 bot_response += (
-                    "\n\n⚠️ I couldn’t place the call automatically."
+                    "\n\n I couldn't place the call automatically."
                     " Please dial emergency services (102/108/911) right now."
                 )
 
