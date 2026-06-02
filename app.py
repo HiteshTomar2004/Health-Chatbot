@@ -5,6 +5,7 @@ from datetime import datetime
 from twilio.twiml.messaging_response import MessagingResponse
 from twilio.twiml.voice_response import VoiceResponse
 from twilio.rest import Client
+from twilio.request_validator import RequestValidator
 from google.cloud import dialogflow
 from googletrans import Translator
 import json
@@ -13,6 +14,8 @@ import re
 import time
 import google.generativeai as genai
 import requests   # <-- added for Govt APIs
+from routes.public import create_public_blueprint
+from services.emergency import emergency_guidance_response, is_emergency_message
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -26,6 +29,9 @@ logger = logging.getLogger(__name__)
 TWILIO_ACCOUNT_SID = os.environ.get('TWILIO_ACCOUNT_SID')
 TWILIO_AUTH_TOKEN = os.environ.get('TWILIO_AUTH_TOKEN')
 TWILIO_PHONE_NUMBER = os.environ.get('TWILIO_PHONE_NUMBER')
+VERIFY_TWILIO_SIGNATURE = os.environ.get("VERIFY_TWILIO_SIGNATURE", "false").lower() in ("1", "true", "yes")
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL")
+INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN")
 
 # Dialogflow Configuration
 GOOGLE_PROJECT_ID = os.environ.get('GOOGLE_PROJECT_ID')
@@ -61,40 +67,31 @@ else:
     gemini_model = None
     logger.warning("Gemini API key not configured")
 
-# --- Emergency keyword detection (safe version) ---
-EMERGENCY_PATTERNS = [
-    r"\bseizure\b",
-    r"\bnot breathing\b",
-    r"\bdifficulty breathing\b",
-    r"\bcan't breathe\b",
-    r"\bcannot breathe\b",
-    r"\bchest pain(s)?\b",
-    r"\bunconscious\b",
-    r"\bfaint(ing)?\b",
-    r"\bheavy bleeding\b",
-    r"\bstroke\b",
-    r"\bloss of consciousness\b",
-    r"\bsevere pain\b",
-    r"\bcollapse\b",
-    r"\bdying\b",
-    r"\bemergency\b",
-    r"\burgent\b",
-    r"\bneed help\b"  # safer than matching plain "help"
-]
+app.register_blueprint(create_public_blueprint(GEMINI_API_KEY))
 
-def is_emergency_message(text: str) -> bool:
-    """Check if the message contains emergency phrases (regex-based)."""
-    if not text:
+def validate_twilio_signature():
+    """Validate webhook authenticity when signature checks are enabled."""
+    if not VERIFY_TWILIO_SIGNATURE:
+        return True
+
+    signature = request.headers.get("X-Twilio-Signature", "")
+    if not TWILIO_AUTH_TOKEN or not signature:
+        logger.warning("Twilio signature validation failed: missing token or signature")
         return False
-    text = text.lower()
-    for p in EMERGENCY_PATTERNS:
-        try:
-            if re.search(p, text):
-                return True
-        except re.error:
-            # fallback: skip invalid pattern
-            continue
-    return False
+
+    validator = RequestValidator(TWILIO_AUTH_TOKEN)
+    request_url = request.url
+    if PUBLIC_BASE_URL:
+        request_url = PUBLIC_BASE_URL.rstrip("/") + request.path
+
+    return validator.validate(request_url, request.form, signature)
+
+def validate_internal_access():
+    """Protect debug and stats endpoints when an internal token is configured."""
+    if not INTERNAL_API_TOKEN:
+        return False
+    supplied_token = request.headers.get("X-Internal-Token") or request.args.get("token")
+    return supplied_token == INTERNAL_API_TOKEN
 
 # --- Government of India API Integrations (CoWIN, HFR mock) ---
 def get_vaccination_centers(pincode, date):
@@ -271,7 +268,7 @@ Your role is to educate, guide, and support — not to diagnose or prescribe.
 
 For ANY emergency, always respond:
 "🚨 This sounds like an emergency! Please call emergency services (911/102/108) immediately or go to the nearest hospital emergency room." 
-Also, trigger ambulance call if integrated.
+Do not claim that an ambulance or emergency call has been triggered unless the backend explicitly confirms it.
 """
 
 
@@ -550,15 +547,10 @@ def generate_fallback_response(text, phone_number=None):
     """Smart fallback response when AI fails"""
     text_lower = (text or "").lower()
 
-    # Emergency detection (ONLY trigger for real user messages with a phone_number)
-    if phone_number and is_emergency_message(text_lower):
-        trigger_ambulance_call(phone_number)
+    if is_emergency_message(text_lower):
         return {
             'intent': 'emergency',
-            'response_text': (
-                "🚨 This seems urgent! Please call 102/108 immediately "
-                "or go to the nearest hospital emergency room."
-            ),
+            'response_text': emergency_guidance_response(),
             'confidence': 0.9,
             'source': 'emergency_fallback'
         }
@@ -632,7 +624,7 @@ def generate_fallback_response(text, phone_number=None):
             "- Information on common conditions (fever, cold, flu, stomach issues, etc.)\n"
             "- Preventive healthcare and first aid tips\n"
             "- Multi-language support\n"
-            "- Emergency detection and ambulance alerts\n"
+            "- Emergency red-flag guidance\n"
             "⚠️ I provide only general healthcare information. Always consult a medical professional for diagnosis or treatment."
         )
     }
@@ -654,19 +646,6 @@ def generate_fallback_response(text, phone_number=None):
         'confidence': 0.6,
         'source': 'intelligent_fallback'
     }
-def is_emergency_message(text: str) -> bool:
-    """Check if a message indicates an emergency situation."""
-    if not text:
-        return False
-
-    EMERGENCY_KEYWORDS = [
-        'seizure', 'not breathing', 'difficulty breathing', "can't breathe", 'cannot breathe',
-        'chest pain', 'chest pains', 'unconscious', 'fainting', 'bleeding', 'heavy bleeding',
-        'stroke', 'loss of consciousness', 'severe pain', 'collapse', 'dying',
-        'emergency', 'urgent', 'help'
-    ]
-    text_lower = text.lower()
-    return any(k in text_lower for k in EMERGENCY_KEYWORDS)
 
 def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
     """Enhanced intent detection with Knowledge Base (vaccines DB) + Govt APIs + Dialogflow + Gemini fallback"""
@@ -915,20 +894,30 @@ def log_conversation(phone_number, user_message, bot_response, intent, confidenc
         logger.error(f"Database logging error: {e}")
         return None
     
-EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER", "+917982677717")  # fallback - don't rely on this in prod
+EMERGENCY_NUMBER = os.environ.get("EMERGENCY_NUMBER")
 TWILIO_CALLER_NUMBER = os.environ.get("TWILIO_PHONE_NUMBER")    # must be a Twilio number
 CALL_TEST_MODE = os.environ.get("CALL_TEST_MODE", "true").lower() in ("1","true","yes")
+AUTO_EMERGENCY_CALLS = os.environ.get("AUTO_EMERGENCY_CALLS", "false").lower() in ("1", "true", "yes")
     
 
 def trigger_ambulance_call(user_phone):
     """
-    Trigger ambulance call (mock by default).
+    Trigger an emergency call only when explicitly enabled.
     Returns (True, "sid") if call created, (False, "reason") otherwise.
     - In CALL_TEST_MODE True -> does not place a real call; logs mock event only.
-    - Use EMERGENCY_NUMBER or optionally call user's emergency contact.
+    - AUTO_EMERGENCY_CALLS must be true before this function does anything.
+    - Use EMERGENCY_NUMBER as the configured destination.
     """
     try:
-        logger.info(f"🚑 trigger_ambulance_call invoked for user: {user_phone}; test_mode={CALL_TEST_MODE}")
+        logger.info(
+            f"🚑 trigger_ambulance_call invoked for user: {user_phone}; "
+            f"test_mode={CALL_TEST_MODE}; auto_calls={AUTO_EMERGENCY_CALLS}"
+        )
+
+        if not AUTO_EMERGENCY_CALLS:
+            msg = "Automatic emergency calls disabled"
+            logger.info(msg)
+            return False, msg
 
         # Safety: do not call national emergency numbers in test mode
         if CALL_TEST_MODE:
@@ -941,62 +930,31 @@ def trigger_ambulance_call(user_phone):
             logger.warning(msg)
             return False, msg
 
-        # Destination for call — prefer EMERGENCY_NUMBER env var; otherwise, use user's phone if verified
-        to_number = os.environ.get("EMERGENCY_NUMBER")
-        if not to_number:
-            # fallback: notify user's phone (only if verified on Twilio trial)
-            to_number = user_phone
-        # Make sure 'to_number' is E.164 formatted in your use-case
+        if not EMERGENCY_NUMBER:
+            msg = "EMERGENCY_NUMBER not configured"
+            logger.warning(msg)
+            return False, msg
+
+        # Make sure EMERGENCY_NUMBER is E.164 formatted in your use-case.
 
         call = twilio_client.calls.create(
-            to=to_number,
+            to=EMERGENCY_NUMBER,
             from_=TWILIO_CALLER_NUMBER,
             url=os.environ.get("TWILIO_VOICE_URL", "https://healthcare-chatbot-production-cad4.up.railway.app/voice"),  # set via env
             method="POST"
         )
-        logger.info(f"Twilio call created SID={getattr(call, 'sid', 'unknown')} to={to_number}")
+        logger.info(f"Twilio call created SID={getattr(call, 'sid', 'unknown')} to={EMERGENCY_NUMBER}")
         return True, getattr(call, 'sid', 'no-sid')
     except Exception as e:
         logger.error(f"trigger_ambulance_call failed: {e}")
         return False, str(e)
 
-@app.route('/')
-def home():
-    """Enhanced home endpoint with Gemini status"""
-    gemini_status = "✅ Configured" if GEMINI_API_KEY else "❌ Not configured"
-    
-    return jsonify({
-        'status': '🤖 AI-Enhanced Healthcare WhatsApp Bot (Gemini Powered)',
-        'ai_provider': 'Google Gemini Pro',
-        'gemini_status': gemini_status,
-        'features': [
-            '💬 Intelligent AI responses',
-            '🧠 Conversation context memory', 
-            '🌍 Multi-language support',
-            '🩺 Healthcare expertise',
-            '🚨 Emergency detection'
-        ],
-        'endpoints': {
-            'webhook': '/webhook',
-            'health': '/health', 
-            'stats': '/stats',
-            'test_ai': '/test_ai'
-        }
-    })
-
-@app.route('/health')
-def health_check():
-    """Health check endpoint"""
-    return jsonify({
-        'status': 'healthy',
-        'ai_provider': 'gemini',
-        'gemini_configured': bool(GEMINI_API_KEY),
-        'timestamp': datetime.now().isoformat()
-    })
-
 @app.route('/test_ai')
 def test_ai():
     """Test full intent detection (Govt APIs + Dialogflow + Gemini fallback)"""
+    if not validate_internal_access():
+        return jsonify({'error': 'Not found'}), 404
+
     test_query = request.args.get('query', 'What are symptoms of fever?')
     
     try:
@@ -1032,6 +990,9 @@ def voice():
 @app.route('/test_cowin')
 def test_cowin():
     """Test CoWIN API lookup for vaccination centers"""
+    if not validate_internal_access():
+        return jsonify({'error': 'Not found'}), 404
+
     pincode = request.args.get('pincode', '110001')
     date = request.args.get('date', datetime.now().strftime("%d-%m-%Y"))
     
@@ -1047,6 +1008,9 @@ def test_cowin():
 @app.route('/test_outbreak')
 def test_outbreak():
     """Test outbreak alert API"""
+    if not validate_internal_access():
+        return jsonify({'error': 'Not found'}), 404
+
     return jsonify({
         "result": get_outbreak_alerts(),
         "timestamp": datetime.now().isoformat()
@@ -1055,6 +1019,9 @@ def test_outbreak():
 @app.route('/test_hospital')
 def test_hospital():
     """Test hospital lookup mock API (case-insensitive)"""
+    if not validate_internal_access():
+        return jsonify({'error': 'Not found'}), 404
+
     city = request.args.get("city", "Delhi")
     try:
         result = get_nearby_hospitals_mock(city)
@@ -1074,6 +1041,10 @@ def test_hospital():
 def webhook():
     """Main webhook with Gemini AI integration + Emergency Ambulance trigger"""
     try:
+        if not validate_twilio_signature():
+            logger.warning("Rejected webhook request with invalid Twilio signature")
+            return "Forbidden", 403
+
         from_number = request.form.get('From', '').replace('whatsapp:', '')
         message_body = request.form.get('Body', '')
 
@@ -1099,9 +1070,8 @@ def webhook():
         ai_source = result.get('source', 'gemini')
 
         # -------------------------
-        # Emergency detection + ambulance trigger (safe)
+        # Emergency detection + optional emergency-call trigger
         # -------------------------
-        bot_resp_text = (bot_response or "").lower()
         user_text_for_check = (english_message or "").lower()
 
         is_emergency_intent = (intent == "emergency")
@@ -1113,20 +1083,17 @@ def webhook():
                 f"is_emergency_intent={is_emergency_intent}, "
                 f"is_emergency_user={is_emergency_user_flag}"
             )
+            bot_response = emergency_guidance_response()
+
             success, details = trigger_ambulance_call(from_number)
             if success:
-                logger.info(f"✅ Ambulance trigger succeeded, Call SID={details}")
+                logger.info(f"✅ Emergency call trigger succeeded, Call SID={details}")
                 bot_response += (
-                    f"\n\n🚑 I've triggered an ambulance call."
-                    f" (SID: {details if details != 'mocked-call' else 'test-mode'})"
-                    f"\nPlease also dial 102/108 immediately!"
+                    f"\n\n🚑 Automatic emergency call status: "
+                    f"{details if details != 'mocked-call' else 'test mode'}."
                 )
             else:
-                logger.error(f"❌ Ambulance trigger failed: {details}")
-                bot_response += (
-                    "\n\n I couldn't place the call automatically."
-                    " Please dial emergency services (102/108/911) right now."
-                )
+                logger.info(f"Automatic emergency call not placed: {details}")
 
         # Translate back to user’s language
         if detected_lang != 'en':
@@ -1162,6 +1129,9 @@ def webhook():
 @app.route('/stats')
 def get_stats():
     """Enhanced statistics with AI metrics"""
+    if not validate_internal_access():
+        return jsonify({'error': 'Not found'}), 404
+
     try:
         conn = sqlite3.connect('healthcare_bot.db')
         cursor = conn.cursor()
