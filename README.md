@@ -6,7 +6,7 @@ An intelligent, multi-purpose healthcare WhatsApp chatbot powered by Google Gemi
 
 ---
 
-## 🚀 Quick Start
+##  Quick Start
 
 ### Prerequisites
 - Python 3.11+
@@ -41,7 +41,7 @@ python app.py  # Runs on http://localhost:5000
 
 ---
 
-## 📋 Environment Configuration
+##  Environment Configuration
 
 ### What is `.env.example`?
 
@@ -118,29 +118,9 @@ projects/
 └── README.md                # This file
 ```
 
-### Why is `__init__.py` empty?
+##  Deployment
 
-`__init__.py` serves two purposes:
-
-1. **Makes directory a Python package** - Python needs this file to treat a directory as an importable package
-2. **Keeps code modular** - When empty, it signals "this is just a namespace, no initialization logic needed"
-
-**Alternative:** You could add initialization logic here if needed:
-```python
-# services/__init__.py (example)
-from .emergency import is_emergency_message
-from .health_tools import get_vaccination_centers
-
-__all__ = ['is_emergency_message', 'get_vaccination_centers']
-```
-
-For now, empty is fine since Flask imports modules directly.
-
----
-
-## 🚀 Deployment
-
-### Option 1: Railway.app (Recommended) ⭐
+### Option 1: Railway.app (Recommended) 
 
 **Easiest option - deploy with one click:**
 
@@ -241,7 +221,7 @@ sudo supervisorctl start biohealth
 
 ---
 
-## 🧪 Testing
+##  Testing
 
 ```bash
 # Run all tests
@@ -288,7 +268,7 @@ curl "https://your-app.railway.app/test_hospital?city=Delhi&token=YOUR_TOKEN"
 
 ---
 
-## 📊 API Endpoints
+##  API Endpoints
 
 ### Public Endpoints
 
@@ -311,7 +291,7 @@ curl "https://your-app.railway.app/test_hospital?city=Delhi&token=YOUR_TOKEN"
 
 ---
 
-## 🏗️ Architecture
+##  Architecture
 
 ### Layered Design
 
@@ -352,7 +332,7 @@ curl "https://your-app.railway.app/test_hospital?city=Delhi&token=YOUR_TOKEN"
 
 ---
 
-## 🔒 Security Features
+##  Security Features
 
 ✅ **Twilio Request Signature Validation** - Verify messages are from Twilio  
 ✅ **Internal Token Protection** - Protect debug endpoints  
@@ -363,7 +343,7 @@ curl "https://your-app.railway.app/test_hospital?city=Delhi&token=YOUR_TOKEN"
 
 ---
 
-## 📈 Performance
+##  Performance
 
 | Operation | Time | Status |
 |-----------|------|--------|
@@ -414,7 +394,7 @@ ModuleNotFoundError: No module named 'services'
 
 ---
 
-## 📚 Additional Resources
+##  Additional Resources
 
 - **[Google Gemini Docs](https://ai.google.dev/)**
 - **[Twilio WhatsApp API](https://www.twilio.com/whatsapp)**
@@ -422,42 +402,3 @@ ModuleNotFoundError: No module named 'services'
 - **[Railway.app Docs](https://docs.railway.app/)**
 
 ---
-
-## 📝 Internal Documentation
-
-For internal team members:
-- **AUDIT_REPORT.md** - Detailed 92/100 audit findings (git-ignored)
-- **PRODUCTION_DEPLOYMENT.md** - Deployment troubleshooting guide (git-ignored)
-- **AUDIT_SUMMARY.md** - Quick reference summary (git-ignored)
-
----
-
-## 📄 License
-
-This project is proprietary. Do not share without permission.
-
----
-
-## 🤝 Contributing
-
-For team contributions:
-1. Create a feature branch: `git checkout -b feature/your-feature`
-2. Ensure tests pass: `python -m pytest tests/ -v`
-3. Keep `.env` and `.env.example` in sync
-4. Commit with clear messages: `git commit -m "Add feature X"`
-5. Push and create pull request
-
----
-
-## 📞 Support
-
-For questions or issues:
-1. Check PRODUCTION_DEPLOYMENT.md (internal docs)
-2. Review AUDIT_REPORT.md for known limitations
-3. Run tests: `python -m pytest tests/ -v`
-4. Check logs for specific errors
-
----
-
-**Last Updated:** June 2, 2026  
-**Production Ready:** ✅ Yes | **Score:** 92/100
