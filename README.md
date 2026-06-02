@@ -6,7 +6,7 @@ An intelligent, multi-purpose healthcare WhatsApp chatbot powered by Google Gemi
 
 ---
 
-##  Quick Start
+## 🚀 Quick Start
 
 ### Prerequisites
 - Python 3.11+
@@ -402,3 +402,42 @@ ModuleNotFoundError: No module named 'services'
 - **[Railway.app Docs](https://docs.railway.app/)**
 
 ---
+
+## 📝 Internal Documentation
+
+For internal team members:
+- **AUDIT_REPORT.md** - Detailed 92/100 audit findings (git-ignored)
+- **PRODUCTION_DEPLOYMENT.md** - Deployment troubleshooting guide (git-ignored)
+- **AUDIT_SUMMARY.md** - Quick reference summary (git-ignored)
+
+---
+
+## 📄 License
+
+This project is proprietary. Do not share without permission.
+
+---
+
+## 🤝 Contributing
+
+For team contributions:
+1. Create a feature branch: `git checkout -b feature/your-feature`
+2. Ensure tests pass: `python -m pytest tests/ -v`
+3. Keep `.env` and `.env.example` in sync
+4. Commit with clear messages: `git commit -m "Add feature X"`
+5. Push and create pull request
+
+---
+
+## 📞 Support
+
+For questions or issues:
+1. Check PRODUCTION_DEPLOYMENT.md (internal docs)
+2. Review AUDIT_REPORT.md for known limitations
+3. Run tests: `python -m pytest tests/ -v`
+4. Check logs for specific errors
+
+---
+
+**Last Updated:** June 2, 2026  
+**Production Ready:** ✅ Yes | **Score:** 92/100
