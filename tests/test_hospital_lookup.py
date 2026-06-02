@@ -1,4 +1,4 @@
-from app import get_nearby_hospitals_mock
+from services.health_tools import get_nearby_hospitals_mock
 
 
 def test_known_city_hospital_lookup_is_case_insensitive():

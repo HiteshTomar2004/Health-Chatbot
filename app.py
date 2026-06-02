@@ -2,24 +2,48 @@ from flask import Flask, request, jsonify
 import sqlite3
 import os
 from datetime import datetime
+
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
 from twilio.twiml.messaging_response import MessagingResponse
 from twilio.twiml.voice_response import VoiceResponse
 from twilio.rest import Client
 from twilio.request_validator import RequestValidator
-from google.cloud import dialogflow
-from googletrans import Translator
 import json
 import logging
 import re
-import time
-import google.generativeai as genai
-import requests   # <-- added for Govt APIs
 from routes.public import create_public_blueprint
 from services.emergency import emergency_guidance_response, is_emergency_message
+from services.health_tools import (
+    get_nearby_hospitals_mock,
+    get_outbreak_alerts,
+    get_vaccination_centers,
+)
+
+try:
+    from googletrans import Translator
+except Exception as e:
+    Translator = None
+    logging.warning("Translator SDK unavailable: %s", e)
+
+try:
+    from google.cloud import dialogflow
+except Exception as e:
+    dialogflow = None
+    logging.warning("Dialogflow SDK unavailable: %s", e)
+
+try:
+    import google.generativeai as genai
+except Exception as e:
+    genai = None
+    logging.warning("Gemini SDK unavailable: %s", e)
 
 # Initialize Flask app
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'your-secret-key-here')
+
+# Security: Set max request size to 1MB to prevent abuse
+app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024  # 1MB
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -57,15 +81,43 @@ AI_TEMPERATURE = float(os.environ.get('AI_TEMPERATURE', '0.7'))
 
 # Initialize clients
 twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) if TWILIO_ACCOUNT_SID else None
-translator = Translator()
+translator = Translator() if Translator else None
 
 # Configure Gemini
-if GEMINI_API_KEY:
+if GEMINI_API_KEY and genai:
     genai.configure(api_key=GEMINI_API_KEY)
     gemini_model = genai.GenerativeModel(GEMINI_MODEL)
 else:
     gemini_model = None
-    logger.warning("Gemini API key not configured")
+    logger.warning("Gemini API key or SDK not configured")
+
+def validate_startup_config():
+    """Validate critical environment variables on startup."""
+    warnings = []
+    errors = []
+    
+    if not TWILIO_ACCOUNT_SID:
+        errors.append("❌ TWILIO_ACCOUNT_SID not configured")
+    if not TWILIO_AUTH_TOKEN:
+        errors.append("❌ TWILIO_AUTH_TOKEN not configured")
+    if not TWILIO_PHONE_NUMBER:
+        errors.append("❌ TWILIO_PHONE_NUMBER not configured")
+    
+    if not GEMINI_API_KEY:
+        warnings.append("⚠️  GEMINI_API_KEY not configured (will use fallback responses)")
+    if not GOOGLE_PROJECT_ID:
+        warnings.append("⚠️  GOOGLE_PROJECT_ID not configured (Dialogflow disabled)")
+    
+    if errors:
+        error_msg = "\n".join(errors)
+        logger.error(f"Startup validation failed:\n{error_msg}")
+        raise RuntimeError(f"Missing required config:\n{error_msg}")
+    
+    for warning in warnings:
+        logger.warning(warning)
+
+# Validate startup config
+validate_startup_config()
 
 app.register_blueprint(create_public_blueprint(GEMINI_API_KEY))
 
@@ -92,117 +144,6 @@ def validate_internal_access():
         return False
     supplied_token = request.headers.get("X-Internal-Token") or request.args.get("token")
     return supplied_token == INTERNAL_API_TOKEN
-
-# --- Government of India API Integrations (CoWIN, HFR mock) ---
-def get_vaccination_centers(pincode, date):
-    """Fetch vaccination centers from CoWIN API (with mock fallback)"""
-    url = f"https://cdn-api.co-vin.in/api/v2/appointment/sessions/public/findByPin?pincode={pincode}&date={date}"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0 Safari/537.36",
-        "Accept-Language": "en_US",
-        "Accept": "application/json"
-    }
-    try:
-        res = requests.get(url, headers=headers, timeout=10)
-        if res.status_code == 200:
-            data = res.json()
-            if "sessions" in data and data["sessions"]:
-                centers = [
-                    f"{s['name']} ({s['address']}) - {s['vaccine']} ({s['available_capacity']} slots)"
-                    for s in data["sessions"][:3]
-                ]
-                return "\n".join(centers)
-            else:
-                return "No vaccination centers found for that pincode/date."
-        else:
-            logger.warning(f"CoWIN API error {res.status_code}, using mock fallback")
-    except Exception as e:
-        logger.error(f"CoWIN exception: {e}, using mock fallback")
-
-    # Mock fallback
-    mock_centers = [
-        "Apollo Hospital (Delhi) - COVISHIELD (25 slots)",
-        "AIIMS Delhi - COVAXIN (40 slots)",
-        "Fortis Healthcare - Sputnik V (15 slots)"
-    ]
-    return "⚠️ Using demo data:\n" + "\n".join(mock_centers)
-
-def get_nearby_hospitals_mock(city="Delhi"):
-    """Mock Health Facility Registry (HFR) search with state capitals"""
-    hospitals = {
-        "delhi": ["AIIMS Delhi 🏥", "Safdarjung Hospital 🏥", "Lok Nayak Hospital 🏥"],
-        "mumbai": ["JJ Hospital 🏥", "KEM Hospital 🏥", "Sion Hospital 🏥"],
-        "bengaluru": ["NIMHANS 🏥", "Manipal Hospital 🏥", "St. John's Medical College 🏥"],
-        "chennai": ["Apollo Hospital 🏥", "Stanley Medical College 🏥", "Fortis Malar Hospital 🏥"],
-        "kolkata": ["SSKM Hospital 🏥", "Apollo Gleneagles 🏥", "Peerless Hospital 🏥"],
-        "hyderabad": ["Osmania General Hospital 🏥", "Apollo Hospital 🏥", "KIMS Hospital 🏥"],
-        "thiruvananthapuram": ["Medical College Hospital 🏥", "KIMSHEALTH 🏥", "Ananthapuri Hospital 🏥"],
-        "bhopal": ["AIIMS Bhopal 🏥", "Hamidia Hospital 🏥", "Bansal Hospital 🏥"],
-        "lucknow": ["KGMU 🏥", "SGPGIMS 🏥", "Ram Manohar Lohia Hospital 🏥"],
-        "jaipur": ["SMS Hospital 🏥", "Fortis Jaipur 🏥", "CK Birla Hospital 🏥"],
-        "patna": ["AIIMS Patna 🏥", "PMCH 🏥", "Ruban Memorial Hospital 🏥"],
-        "ranchi": ["RIMS Ranchi 🏥", "Santevita Hospital 🏥", "Medanta Ranchi 🏥"],
-        "raipur": ["AIIMS Raipur 🏥", "Ramkrishna CARE Hospital 🏥", "Dr. Bhimrao Ambedkar Hospital 🏥"],
-        "gandhinagar": ["Civil Hospital Ahmedabad 🏥", "Apollo Ahmedabad 🏥", "Zydus Hospital 🏥"],
-        "bhubaneswar": ["AIIMS Bhubaneswar 🏥", "KIMS Bhubaneswar 🏥", "SUM Hospital 🏥"],
-        "shimla": ["IGMC Shimla 🏥", "Deen Dayal Upadhyay Hospital 🏥", "Fortis Hospital Mohali 🏥"],
-        "dehradun": ["AIIMS Rishikesh 🏥", "Max Hospital Dehradun 🏥", "Himalayan Hospital 🏥"],
-        "panaji": ["Goa Medical College 🏥", "Manipal Hospital Goa 🏥", "Apollo Victor Hospital 🏥"],
-        "shillong": ["NEIGRIHMS 🏥", "Civil Hospital Shillong 🏥", "Nazareth Hospital 🏥"],
-        "imphal": ["JNIMS 🏥", "RIMS Imphal 🏥", "Shija Hospitals 🏥"],
-        "aizawl": ["Civil Hospital Aizawl 🏥", "Zoram Medical College 🏥"],
-        "agartala": ["IGM Hospital 🏥", "Tripura Medical College 🏥", "Agartala Govt. Medical College 🏥"],
-        "kohima": ["Naga Hospital 🏥", "Christian Institute of Health Sciences 🏥"],
-        "itanagar": ["TRIHMS 🏥", "Heema Hospital 🏥"],
-        "gangtok": ["CRH Sikkim Manipal 🏥", "STNM Hospital 🏥"],
-        "dispur": ["GMCH Guwahati 🏥", "Apollo Guwahati 🏥", "GNRC Hospital 🏥"],
-        "srinagar": ["SKIMS 🏥", "SMHS Hospital 🏥", "Bone & Joint Hospital 🏥"],
-        "chandigarh": ["PGIMER Chandigarh 🏥", "GMCH Sector-32 🏥", "Fortis Mohali 🏥"],
-        "puducherry": ["JIPMER 🏥", "Mahatma Gandhi Medical College 🏥", "Indira Gandhi Govt. Hospital 🏥"]
-    }
-
-    city_key = city.strip().lower()
-    if city_key in hospitals:
-        return "\n".join(hospitals[city_key])
-    # fallback to title-case keys (if needed)
-    city_title = city.strip().title()
-    if city_title in hospitals:
-        return "\n".join(hospitals[city_title])
-    return "\n".join(hospitals.get(city_key, ["No hospitals found"]))
-
-_outbreak_cache = {"data": None, "ts": 0}
-
-def get_outbreak_alerts(country="India"):
-    """
-    Fetch latest outbreak alerts (COVID from Rootnet as demo).
-    Uses simple cache to avoid API overload.
-    """
-    global _outbreak_cache
-    now = time.time()
-    # cache for 30 min
-    if _outbreak_cache["data"] and now - _outbreak_cache["ts"] < 1800:
-        return _outbreak_cache["data"]
-
-    try:
-        url = "https://api.rootnet.in/covid19-in/stats/latest"
-        res = requests.get(url, timeout=10)
-        if res.status_code == 200:
-            data = res.json()
-            summary = data["data"]["summary"]
-            msg = (
-                f"🦠 COVID-19 India Update:\n"
-                f"- Confirmed: {summary['total']}\n"
-                f"- Recovered: {summary['discharged']}\n"
-                f"- Deaths: {summary['deaths']}\n"
-                f"(source: Rootnet API)"
-            )
-            _outbreak_cache = {"data": msg, "ts": now}
-            return msg
-        else:
-            return f"⚠️ Outbreak API error {res.status_code}. Try again later."
-    except Exception as e:
-        return f"⚠️ Outbreak API unavailable. Using demo data.\n🦠 COVID-19 Update: Confirmed 5000, Recovered 4500, Deaths 200"
-    
 
 # Healthcare knowledge base for context
 HEALTHCARE_CONTEXT = """
@@ -431,6 +372,9 @@ init_db()
 
 def detect_language(text):
     """Detect the language of input text"""
+    if not translator:
+        return 'en'
+
     try:
         detection = translator.detect(text)
         return detection.lang
@@ -439,6 +383,9 @@ def detect_language(text):
 
 def translate_text(text, target_language='en', source_language='auto'):
     """Translate text between languages"""
+    if not translator:
+        return text
+
     try:
         if source_language == target_language:
             return text
@@ -840,7 +787,7 @@ def detect_intent_with_ai(text, session_id, language_code=GOOGLE_LANGUAGE_CODE):
             }
 
         # ---------- Dialogflow intent detection (if configured) ----------
-        if GOOGLE_PROJECT_ID:
+        if GOOGLE_PROJECT_ID and dialogflow:
             try:
                 session_client = dialogflow.SessionsClient()
                 session = session_client.session_path(GOOGLE_PROJECT_ID, session_id)
@@ -936,11 +883,20 @@ def trigger_ambulance_call(user_phone):
             return False, msg
 
         # Make sure EMERGENCY_NUMBER is E.164 formatted in your use-case.
+        
+        # Construct voice callback URL
+        voice_url = os.environ.get("TWILIO_VOICE_URL")
+        if not voice_url:
+            if PUBLIC_BASE_URL:
+                voice_url = PUBLIC_BASE_URL.rstrip("/") + "/voice"
+            else:
+                logger.error("Cannot determine voice callback URL: set TWILIO_VOICE_URL or PUBLIC_BASE_URL")
+                return False, "Missing voice callback URL configuration"
 
         call = twilio_client.calls.create(
             to=EMERGENCY_NUMBER,
             from_=TWILIO_CALLER_NUMBER,
-            url=os.environ.get("TWILIO_VOICE_URL", "https://healthcare-chatbot-production-cad4.up.railway.app/voice"),  # set via env
+            url=voice_url,
             method="POST"
         )
         logger.info(f"Twilio call created SID={getattr(call, 'sid', 'unknown')} to={EMERGENCY_NUMBER}")

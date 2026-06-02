@@ -1,4 +1,4 @@
-from app import get_vaccination_centers
+from services.health_tools import get_vaccination_centers
 
 
 class FakeResponse:
@@ -31,7 +31,7 @@ def test_cowin_lookup_formats_available_sessions(monkeypatch):
     def fake_get(url, headers, timeout):
         return FakeResponse(200, payload)
 
-    monkeypatch.setattr("app.requests.get", fake_get)
+    monkeypatch.setattr("services.health_tools.requests.get", fake_get)
 
     result = get_vaccination_centers("110001", "11-09-2025")
 
@@ -43,7 +43,7 @@ def test_cowin_lookup_handles_empty_sessions(monkeypatch):
     def fake_get(url, headers, timeout):
         return FakeResponse(200, {"sessions": []})
 
-    monkeypatch.setattr("app.requests.get", fake_get)
+    monkeypatch.setattr("services.health_tools.requests.get", fake_get)
 
     result = get_vaccination_centers("110001", "11-09-2025")
 
@@ -54,7 +54,7 @@ def test_cowin_lookup_uses_demo_data_when_api_fails(monkeypatch):
     def fake_get(url, headers, timeout):
         return FakeResponse(500)
 
-    monkeypatch.setattr("app.requests.get", fake_get)
+    monkeypatch.setattr("services.health_tools.requests.get", fake_get)
 
     result = get_vaccination_centers("110001", "11-09-2025")
 

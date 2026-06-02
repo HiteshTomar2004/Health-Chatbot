@@ -1,9 +1,9 @@
 Flask==2.3.3
 twilio==8.10.0
 google-cloud-dialogflow==2.24.1
-googletrans==4.0.0rc1
+googletrans==4.0.1
 gunicorn==21.2.0
 python-dotenv==1.0.0
 requests==2.31.0
-google-generativeai==0.3.2
+google-generativeai==0.5.4
 pytest==8.3.4

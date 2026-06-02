@@ -41,3 +41,8 @@ logs/
 build/
 dist/
 *.egg-info/
+
+# Internal documentation (not for GitHub)
+AUDIT_SUMMARY.md
+AUDIT_REPORT.md
+PRODUCTION_DEPLOYMENT.md
